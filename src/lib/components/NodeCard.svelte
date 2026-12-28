@@ -26,10 +26,12 @@
 	let measureRaf: number | null = null;
 	let dragging = $state(false);
 	let dragMoved = false;
+	let suppressHeaderClick = false;
 	let dragOffset = { startX: 0, startY: 0, origX: 0, origY: 0 };
 
 	const isWholeSelected = $derived(graphStore.isNodeWholeSelected(node.id));
 	const hasStagedText = $derived(graphStore.hasNodeStagedText(node.id));
+	const isActive = $derived(isWholeSelected || hasStagedText);
 	const isFocused = $derived(graphStore.focusedNodeId === node.id);
 
 	const incomingEdges = $derived(
@@ -214,6 +216,7 @@
 	function handleHeaderPointerUp(e: PointerEvent) {
 		if (!dragging) return;
 		dragging = false;
+		suppressHeaderClick = dragMoved;
 		graphStore.commitNodeMove(dragMoved);
 		dragMoved = false;
 		try {
@@ -221,6 +224,16 @@
 		} catch {
 			// ignore
 		}
+	}
+
+	function handleHeaderClick(e: MouseEvent) {
+		if ((e.target as HTMLElement).closest('button')) return;
+		if (suppressHeaderClick) {
+			suppressHeaderClick = false;
+			return;
+		}
+		e.stopPropagation();
+		graphStore.selectWholeNode(node.id, e.shiftKey);
 	}
 
 	function handleHeaderDblClick(e: MouseEvent) {
@@ -240,6 +253,13 @@
 	}
 
 	function handleBodyMouseMove(e: MouseEvent) {
+		if (!isActive && !(e.shiftKey && graphStore.hasAnyTextSelection)) {
+			if (hoveredEl) {
+				hoveredEl.classList.remove('nl-el-hover');
+				hoveredEl = null;
+			}
+			return;
+		}
 		const container = e.currentTarget as HTMLElement;
 		const next = findSelectableElement(e.target, container);
 		if (next === hoveredEl) return;
@@ -271,7 +291,24 @@
 		const container = e.currentTarget as HTMLElement;
 		const target = e.target as HTMLElement;
 
-		// Preserve clicking inline edge <mark> to jump to child node (unless Shift is held)
+		// Inactive card: first click activates & selects whole card (Shift+Click toggles multi-card selection).
+		// Exception: Shift+Click when text/elements are already staged allows cross-card element selection.
+		if (!isActive) {
+			if (e.shiftKey && graphStore.hasAnyTextSelection) {
+				const selectable = findSelectableElement(target, container);
+				if (selectable) {
+					e.stopPropagation();
+					const anchor = buildAnchorFromElement(selectable, container, 'response');
+					graphStore.selectElementAnchor(node.id, anchor, true);
+					return;
+				}
+			}
+			e.stopPropagation();
+			graphStore.selectWholeNode(node.id, e.shiftKey);
+			return;
+		}
+
+		// Active card: preserve clicking inline edge <mark> to jump to child node (unless Shift is held)
 		const mark = target.closest('mark.nl-mark');
 		if (mark && !e.shiftKey) {
 			const targetId = mark.getAttribute('data-target-node-id');
@@ -283,10 +320,21 @@
 		}
 
 		const selectable = findSelectableElement(target, container);
-		if (!selectable) return;
+		if (!selectable) {
+			e.stopPropagation();
+			graphStore.selectWholeNode(node.id, e.shiftKey);
+			return;
+		}
 		e.stopPropagation();
 		const anchor = buildAnchorFromElement(selectable, container, 'response');
 		graphStore.selectElementAnchor(node.id, anchor, e.shiftKey);
+	}
+
+	function handlePromptClick(e: MouseEvent) {
+		const sel = window.getSelection();
+		if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+		e.stopPropagation();
+		graphStore.selectWholeNode(node.id, e.shiftKey);
 	}
 
 	function handleMarkOver(e: MouseEvent) {
@@ -306,6 +354,7 @@
 	}
 </script>
 
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <article
 	bind:this={cardEl}
 	class={[
@@ -319,14 +368,19 @@
 	style="left: {node.position.x}px; top: {node.position.y}px; width: {Math.max(node.width || 0, DEFAULT_NODE_WIDTH)}px;"
 	data-node-id={node.id}
 	onpointerdown={(e) => e.stopPropagation()}
+	onmousedown={(e) => {
+		if (e.shiftKey) e.preventDefault();
+	}}
 >
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<!-- svelte-ignore a11y_click_events_have_key_events -->
 	<header
 		class="node-header"
 		onpointerdown={handleHeaderPointerDown}
 		onpointermove={handleHeaderPointerMove}
 		onpointerup={handleHeaderPointerUp}
 		onpointercancel={handleHeaderPointerUp}
+		onclick={handleHeaderClick}
 		ondblclick={handleHeaderDblClick}
 	>
 		<div class="header-title-row">
@@ -335,17 +389,6 @@
 		</div>
 
 		<div class="header-actions">
-			<button
-				class={['select-node-btn', isWholeSelected && 'active']}
-				onclick={(e) => {
-					e.stopPropagation();
-					graphStore.toggleNodeSelection(node.id);
-				}}
-				title={isWholeSelected ? '전체 노드 선택 해제' : '이 노드 전체를 컨텍스트로 선택'}
-			>
-				{isWholeSelected ? '✓ Selected' : 'Select Node'}
-			</button>
-
 			<button
 				class="icon-btn"
 				onclick={(e) => {
@@ -416,6 +459,7 @@
 	{:else}
 		{#if node.userPrompt}
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
+			<!-- svelte-ignore a11y_click_events_have_key_events -->
 			<div
 				class="node-prompt"
 				data-node-id={node.id}
@@ -423,6 +467,7 @@
 				onpointerdown={(e) => e.stopPropagation()}
 				onmouseup={(e) => handleSelectionEnd(e, 'prompt')}
 				onkeyup={(e) => handleSelectionEnd(e, 'prompt')}
+				onclick={handlePromptClick}
 			>
 				<span class="prompt-label">Q</span>
 				<span
@@ -441,7 +486,7 @@
 		<!-- svelte-ignore a11y_mouse_events_have_key_events -->
 		<div
 			bind:this={bodyEl}
-			class="node-body nl-html-content"
+			class={['node-body', 'nl-html-content', isActive && 'scrollable']}
 			data-node-id={node.id}
 			data-node-section="response"
 			onpointerdown={(e) => e.stopPropagation()}
@@ -577,28 +622,6 @@
 		flex-shrink: 0;
 	}
 
-	.select-node-btn {
-		font-size: 11px;
-		font-weight: 600;
-		padding: 3px 8px;
-		border-radius: var(--radius-pill);
-		border: 1px solid var(--border-strong);
-		background: var(--bg-surface);
-		color: var(--text-secondary);
-		transition: all 120ms ease;
-	}
-
-	.select-node-btn:hover {
-		border-color: var(--accent);
-		color: var(--accent);
-	}
-
-	.select-node-btn.active {
-		background: var(--accent);
-		border-color: var(--accent);
-		color: #ffffff;
-	}
-
 	.icon-btn {
 		width: 24px;
 		height: 24px;
@@ -710,8 +733,13 @@
 	.node-body {
 		padding: 12px 14px 14px;
 		max-height: 520px;
-		overflow-y: auto;
+		overflow-y: hidden;
 		user-select: text;
 		cursor: text;
+	}
+
+	.node-body.scrollable {
+		overflow-y: auto;
+		overscroll-behavior: contain;
 	}
 </style>

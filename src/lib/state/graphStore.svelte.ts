@@ -481,6 +481,29 @@ export class GraphStore {
 	}
 
 	// -------- Selection / Context Basket --------
+	get hasAnyTextSelection(): boolean {
+		return this.stagedItems.some((i) => i.kind === 'text');
+	}
+
+	selectWholeNode(nodeId: string, multi: boolean): void {
+		this.liveSelection = null;
+		const existing = this.stagedItems.find((i) => i.kind === 'node' && i.nodeId === nodeId);
+		if (multi) {
+			if (existing) {
+				this.stagedItems = this.stagedItems.filter((i) => i.id !== existing.id);
+			} else {
+				this.stagedItems = [
+					...this.stagedItems,
+					{ id: makeId('sel'), kind: 'node', nodeId, createdAt: new Date().toISOString() }
+				];
+			}
+			return;
+		}
+		this.stagedItems = [
+			{ id: makeId('sel'), kind: 'node', nodeId, createdAt: new Date().toISOString() }
+		];
+	}
+
 	setLiveSelection(sel: LiveTextSelection | null): void {
 		this.liveSelection = sel;
 	}

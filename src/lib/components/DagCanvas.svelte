@@ -59,15 +59,14 @@
 		if (panStart.moved) {
 			graphStore.setViewport(graphStore.activeGraph.viewport, true);
 		} else {
-			// Clicking empty canvas clears only live selection, keeping pinned staged items intact
-			graphStore.setLiveSelection(null);
+			graphStore.clearSelection();
 			window.getSelection()?.removeAllRanges();
 		}
 	}
 
 	function handleWheel(e: WheelEvent) {
 		const target = e.target as HTMLElement | null;
-		const inScrollableBody = target?.closest('.node-body');
+		const inScrollableBody = target?.closest('.node-body.scrollable');
 
 		if (e.ctrlKey || e.metaKey) {
 			e.preventDefault();

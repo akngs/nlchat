@@ -51,9 +51,14 @@
 		};
 
 		const handleKeyDown = (e: KeyboardEvent) => {
-			if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
 			const target = e.target as HTMLElement | null;
 			if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+			if (e.key === 'Escape') {
+				graphStore.clearSelection();
+				window.getSelection()?.removeAllRanges();
+				return;
+			}
+			if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
 			const key = e.key.toLowerCase();
 			if (key === 'z') {
 				e.preventDefault();
