@@ -1,8 +1,11 @@
 <script lang="ts">
+	import ChatComposer from '$lib/components/ChatComposer.svelte';
 	import EdgeLayer from '$lib/components/EdgeLayer.svelte';
 	import NodeCard from '$lib/components/NodeCard.svelte';
 	import SelectionPopover from '$lib/components/SelectionPopover.svelte';
+	import { DEFAULT_NODE_HEIGHT, DEFAULT_NODE_WIDTH } from '$lib/dag/dag';
 	import { graphStore } from '$lib/state/graphStore.svelte';
+	import { standaloneStore } from '$lib/state/standaloneStore.svelte';
 
 	let stageEl: HTMLElement | null = $state(null);
 	let panning = $state(false);
@@ -20,7 +23,12 @@
 
 	function handlePointerDown(e: PointerEvent) {
 		if (e.button !== 0 && e.button !== 1) return;
-		if ((e.target as HTMLElement | null)?.closest('.node-card, button, .selection-popover')) return;
+		if (
+			(e.target as HTMLElement | null)?.closest(
+				'.node-card, .node-composer-anchor, button, .selection-popover'
+			)
+		)
+			return;
 		graphStore.cancelViewportAnimation();
 		panning = true;
 		panStart = {
@@ -66,7 +74,7 @@
 
 	function handleWheel(e: WheelEvent) {
 		const target = e.target as HTMLElement | null;
-		const inScrollableBody = target?.closest('.node-body.scrollable');
+		const inScrollableBody = target?.closest('.node-body.scrollable, .composer-input');
 
 		if (e.ctrlKey || e.metaKey) {
 			e.preventDefault();
@@ -116,6 +124,22 @@
 		const vp = graphStore.activeGraph.viewport;
 		return `transform: translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom});`;
 	});
+
+	const attachedNode = $derived.by(() => {
+		if (!standaloneStore.available) return null;
+		const id = graphStore.activeComposerNodeId;
+		if (!id) return null;
+		return graphStore.activeGraph.nodes.find((n) => n.id === id) ?? null;
+	});
+
+	const attachedStyle = $derived.by(() => {
+		const node = attachedNode;
+		if (!node) return '';
+		const size = graphStore.nodeSizes[node.id];
+		const width = size?.width ?? Math.max(node.width || 0, DEFAULT_NODE_WIDTH);
+		const height = size?.height ?? (node.collapsed ? 78 : DEFAULT_NODE_HEIGHT);
+		return `left: ${node.position.x}px; top: ${node.position.y + height + 12}px; width: ${width}px;`;
+	});
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -134,6 +158,15 @@
 		{#each graphStore.activeGraph.nodes as node (node.id)}
 			<NodeCard {node} />
 		{/each}
+		{#if attachedNode}
+			<div
+				class="node-composer-anchor"
+				style={attachedStyle}
+				onpointerdown={(e) => e.stopPropagation()}
+			>
+				<ChatComposer placement="attached" />
+			</div>
+		{/if}
 	</div>
 
 	<SelectionPopover />
@@ -163,5 +196,10 @@
 		left: 0;
 		transform-origin: 0 0;
 		will-change: transform;
+	}
+
+	.node-composer-anchor {
+		position: absolute;
+		z-index: 25;
 	}
 </style>

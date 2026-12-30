@@ -187,6 +187,46 @@ export function buildAnchorFromElement(
 	};
 }
 
+/**
+ * Constructs a precise text-range `TextAnchor` for an inline element such as a `[[wiki link]]` button.
+ */
+export function buildAnchorFromInlineElement(
+	el: Element,
+	containerEl: HTMLElement,
+	section: AnchorSection
+): TextAnchor {
+	const { segments, fullText } = collectHtmlTextNodes(containerEl);
+	const textSegs = segments.filter((seg) => el.contains(seg.node));
+	if (textSegs.length > 0 && fullText.length > 0) {
+		const rawStart = textSegs[0].start;
+		const rawEnd = textSegs[textSegs.length - 1].end;
+		const rawSlice = fullText.slice(rawStart, rawEnd);
+		const leadTrim = rawSlice.length - rawSlice.trimStart().length;
+		const trailTrim = rawSlice.length - rawSlice.trimEnd().length;
+		const adjStart = rawStart + leadTrim;
+		const adjEnd = rawEnd - trailTrim;
+		if (adjEnd > adjStart) {
+			const quote = fullText.slice(adjStart, adjEnd).trim();
+			if (quote) {
+				return {
+					id: makeId('anc'),
+					quote,
+					prefix: fullText.slice(Math.max(0, adjStart - 32), adjStart) || undefined,
+					suffix: fullText.slice(adjEnd, Math.min(fullText.length, adjEnd + 32)) || undefined,
+					startOffset: adjStart,
+					endOffset: adjEnd,
+					section
+				};
+			}
+		}
+	}
+	return {
+		id: makeId('anc'),
+		quote: el.textContent?.trim() || el.getAttribute('data-wikilink')?.trim() || '',
+		section
+	};
+}
+
 function collectHtmlTextNodes(containerEl: HTMLElement): {
 	segments: TextSegmentNode[];
 	fullText: string;

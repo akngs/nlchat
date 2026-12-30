@@ -123,3 +123,100 @@ export function serializeFrontmatter(
 	if (lines.length === 0) return body;
 	return `---\n${lines.join('\n')}\n---\n\n${body}`;
 }
+
+export interface StreamingFrontmatter extends ParsedFrontmatter {
+	action?: 'create_node' | 'merge_nodes' | 'update_node';
+	targetNodeId?: string;
+	sourceNodeIds?: string[];
+}
+
+function parseSourceNodeIdsValue(raw: string): string[] {
+	const cleaned = raw.trim().replace(/^\[/, '').replace(/\]$/, '');
+	if (!cleaned) return [];
+	return cleaned
+		.split(/[,\s]+/)
+		.map((s) => s.trim().replace(/^["']|["']$/g, ''))
+		.filter(Boolean);
+}
+
+function enrichStreamingFrontmatter(base: ParsedFrontmatter): StreamingFrontmatter {
+	const out: StreamingFrontmatter = { ...base };
+	const rawAction = (base.raw.action ?? '').trim();
+	if (
+		rawAction === 'create_node' ||
+		rawAction === 'merge_nodes' ||
+		rawAction === 'update_node'
+	) {
+		out.action = rawAction;
+	}
+	const rawTarget = (base.raw.targetNodeId ?? base.raw.target_node_id ?? '').trim();
+	if (rawTarget && rawTarget !== 'null') {
+		out.targetNodeId = rawTarget;
+	}
+	const rawSources = (base.raw.sourceNodeIds ?? base.raw.source_node_ids ?? '').trim();
+	if (rawSources && rawSources !== 'null') {
+		const parsed = parseSourceNodeIdsValue(rawSources);
+		if (parsed.length > 0) out.sourceNodeIds = parsed;
+	}
+	return out;
+}
+
+/**
+ * Parses streaming Markdown where leading YAML frontmatter may still be incomplete.
+ * While frontmatter is still open, returns `frontmatterComplete: false` and empty `body`
+ * so raw YAML never flickers inside the card.
+ */
+export function parseStreamingMarkdown(rawText: string): {
+	frontmatterComplete: boolean;
+	frontmatter: StreamingFrontmatter;
+	body: string;
+} {
+	if (!rawText) {
+		return { frontmatterComplete: false, frontmatter: { raw: {} }, body: '' };
+	}
+	const normalized = rawText.replace(/\r\n/g, '\n');
+
+	// Still waiting for opening fence
+	if (normalized === '-' || normalized === '--' || normalized === '---') {
+		return { frontmatterComplete: false, frontmatter: { raw: {} }, body: '' };
+	}
+
+	if (normalized.startsWith('---\n')) {
+		const closeMatch = normalized.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+		if (!closeMatch) {
+			// Parse completed key-value lines so title can appear early while body waits
+			const partialRaw: Record<string, string> = {};
+			const fm: ParsedFrontmatter = { raw: partialRaw };
+			const lines = normalized.slice(4).split('\n');
+			// Exclude the very last line if text doesn't end with newline (still typing)
+			const completeLines = normalized.endsWith('\n') ? lines : lines.slice(0, -1);
+			for (const line of completeLines) {
+				const kv = line.match(/^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$/);
+				if (!kv) continue;
+				const key = kv[1];
+				const val = unquoteYamlValue(kv[2]);
+				if (!val || val === '|' || val === '|-') continue;
+				partialRaw[key] = val;
+				const alias = KEY_ALIASES[key.toLowerCase()];
+				if (alias) fm[alias] = val;
+			}
+			return {
+				frontmatterComplete: false,
+				frontmatter: enrichStreamingFrontmatter(fm),
+				body: ''
+			};
+		}
+		const { frontmatter, body } = parseFrontmatter(normalized);
+		return {
+			frontmatterComplete: true,
+			frontmatter: enrichStreamingFrontmatter(frontmatter),
+			body
+		};
+	}
+
+	return {
+		frontmatterComplete: true,
+		frontmatter: { raw: {} },
+		body: normalized
+	};
+}

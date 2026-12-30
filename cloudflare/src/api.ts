@@ -1,21 +1,21 @@
-export const ALLOWED_MODELS = [
-	'gpt-5.4-mini',
-	'gpt-5.4',
-	'gpt-5.5',
-	'gpt-5.4-nano',
-	'gpt-4.1',
-	'gpt-4.1-mini'
-] as const;
+export const ALLOWED_MODELS = ['gpt-6.3-astra', 'gpt-6.2-sol'] as const;
 
 export type AllowedModel = (typeof ALLOWED_MODELS)[number];
 
-export const DEFAULT_MODEL: AllowedModel = 'gpt-5.4-mini';
+export const DEFAULT_MODEL: AllowedModel = 'gpt-6.3-astra';
+
+export const ALLOWED_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+export type AllowedEffort = (typeof ALLOWED_EFFORTS)[number];
+
+export const DEFAULT_EFFORT: AllowedEffort = 'medium';
+
+export const API_KEY_COOKIE_NAME = 'nlchat_openai_key';
+const KEY_COOKIE_MAX_AGE = 60 * 60 * 24 * 365; // 1 year
 
 const MAX_BODY_BYTES = 262144; // 256 KiB
 
-export interface ApiEnv {
-	OPENAI_API_KEY?: string;
-}
+export interface ApiEnv {}
 
 export interface SelectedQuotePayload {
 	section: string;
@@ -64,6 +64,8 @@ export interface GraphOverviewPayload {
 export interface ChatRequestPayload {
 	message: string;
 	model?: string;
+	effort?: string;
+	stream?: boolean;
 	selectedSources?: SelectedSourcePayload[];
 	ancestorSummaries?: AncestorSummaryPayload[];
 	graphOverview?: GraphOverviewPayload;
@@ -96,24 +98,118 @@ query: Standalone natural question representing this node
    - Mermaid diagrams inside fenced \`\`\`mermaid blocks
    - MathJax LaTeX ($...$ inline, $$...$$ block)
    - Inline <svg> diagrams for clean vector visuals
+   - Obsidian-style wiki links: [[개념]] or [[개념|표시 텍스트]]. Naturally wrap 2–5 key concepts or follow-up subtopics that are worth expanding into their own linked DAG nodes. Keep link targets concise canonical names with no markdown formatting inside [[...]], and never link the current node's own title.
 3. Respond in the same language as the user's message (use Korean when the user writes in Korean).
 
 Action selection rules:
-- Default to "create_node" to answer a question or branch from selected sources. Set frontmatter query to a clear standalone question capturing what the user asked.
+- Default to "create_node" to answer a question, branch from selected sources, or expand a clicked [[wiki link]]. Set frontmatter query to a clear standalone question capturing what the user asked. When expanding a clicked [[wiki link]], match frontmatter title to that concept and naturally include further [[...]] links to related subtopics.
 - Use "merge_nodes" ONLY when 2 or more nodes are selected AND the user explicitly asks to combine, merge, or synthesize them into a single node. In this case:
   - Set sourceNodeIds to the IDs of the nodes being merged.
   - Synthesize a coherent standalone frontmatter query (do NOT write literal meta-requests like "이 두 개 합쳐줘").
   - Preserve existing outgoingLinks by wrapping passages corresponding to each child node in <span data-link-to="childId">...</span> or <div data-link-to="childId">...</div> (comma-separated IDs allowed if one passage links to multiple children). The UI strips these tags and converts them into anchored edges.
 - Use "update_node" ONLY when exactly 1 node is selected AND the user explicitly asks to modify, rewrite, fix, expand, or append that existing node in place. Set targetNodeId to that node's ID and return the full updated markdown with frontmatter.`;
 
-function jsonResponse(body: unknown, status = 200): Response {
+export const STREAM_SYSTEM_INSTRUCTIONS = `You are the reasoning engine behind NLChat, a non-linear DAG conversation UI.
+Output raw Extended Markdown directly (NO surrounding JSON, NO outer \`\`\`markdown code fence).
+
+Always start at line 1 with YAML frontmatter:
+---
+action: create_node
+title: Concise node title
+summary: One-line summary of the answer
+query: Standalone natural question representing this node
+---
+
+Action rules for frontmatter:
+- Default: action: create_node (answer a question, branch from selected sources, or expand a clicked [[wiki link]]). When expanding a clicked [[wiki link]], match title to that concept.
+- Merge: ONLY when 2 or more nodes are selected AND the user explicitly asks to combine/merge/synthesize them into one node, set:
+  action: merge_nodes
+  sourceNodeIds: n1, n2
+  Synthesize a coherent standalone query (do NOT write literal meta-requests like "이 두 개 합쳐줘"), and preserve existing outgoingLinks by wrapping corresponding passages with <span data-link-to="childId">...</span> or <div data-link-to="childId">...</div> (comma-separated IDs allowed).
+- Update: ONLY when exactly 1 node is selected AND the user explicitly asks to rewrite/edit/fix/expand that existing node in place, set:
+  action: update_node
+  targetNodeId: n1
+
+Extended Markdown rules for the body (after closing ---):
+1. Use Mermaid (\`\`\`mermaid), MathJax ($...$ inline, $$...$$ block), and inline <svg> whenever helpful.
+2. Naturally wrap 2–5 key concepts or follow-up subtopics in Obsidian-style wiki links: [[개념]] or [[개념|표시 텍스트]]. Keep targets concise canonical names with no formatting inside [[...]], and never link the current node's own title.
+3. Respond in the same language as the user's message (use Korean when the user writes in Korean).
+4. Be clear, well-structured, and concise so the reader can absorb the card quickly and branch further via [[wiki links]].`;
+
+function jsonResponse(
+	body: unknown,
+	status = 200,
+	extraHeaders?: Record<string, string>
+): Response {
 	return new Response(JSON.stringify(body), {
 		status,
 		headers: {
 			'Content-Type': 'application/json; charset=utf-8',
-			'Cache-Control': 'no-store'
+			'Cache-Control': 'no-store',
+			...extraHeaders
 		}
 	});
+}
+
+function parseCookie(cookieHeader: string | null, name: string): string | null {
+	if (!cookieHeader) return null;
+	const parts = cookieHeader.split(';');
+	for (const part of parts) {
+		const eqIdx = part.indexOf('=');
+		if (eqIdx === -1) continue;
+		const k = part.slice(0, eqIdx).trim();
+		if (k !== name) continue;
+		const rawVal = part.slice(eqIdx + 1).trim();
+		try {
+			return decodeURIComponent(rawVal);
+		} catch {
+			return null;
+		}
+	}
+	return null;
+}
+
+function maskApiKey(key: string): string {
+	if (key.length < 10) return '***';
+	return `${key.slice(0, 3)}…${key.slice(-4)}`;
+}
+
+function isSecureRequest(request: Request): boolean {
+	try {
+		if (new URL(request.url).protocol === 'https:') return true;
+	} catch {
+		// ignore invalid URL
+	}
+	const xfProto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+	return xfProto === 'https';
+}
+
+function buildKeyCookie(value: string, request: Request, maxAge: number): string {
+	const attrs = [
+		`${API_KEY_COOKIE_NAME}=${encodeURIComponent(value)}`,
+		'Path=/',
+		'HttpOnly',
+		'SameSite=Lax',
+		`Max-Age=${maxAge}`
+	];
+	if (isSecureRequest(request)) {
+		attrs.push('Secure');
+	}
+	return attrs.join('; ');
+}
+
+function validateApiKey(raw: unknown): { ok: true; key: string } | { ok: false; error: string } {
+	if (typeof raw !== 'string') {
+		return { ok: false, error: 'OpenAI API 키를 문자열로 입력해 주세요.' };
+	}
+	const key = raw.trim();
+	if (key.length < 10 || key.length > 512) {
+		return { ok: false, error: '유효한 길이의 OpenAI API 키를 입력해 주세요.' };
+	}
+	if (/[\s\x00-\x1f\x7f]/.test(key)) {
+		return { ok: false, error: 'API 키에 공백이나 제어 문자를 포함할 수 없습니다.' };
+	}
+	return { ok: true, key };
 }
 
 function truncateText(value: unknown, maxLen: number): string {
@@ -222,8 +318,14 @@ export function isAllowedModel(model: string): model is AllowedModel {
 	return (ALLOWED_MODELS as readonly string[]).includes(model);
 }
 
-export function buildOpenAiResponsesBody(payload: ChatRequestPayload): Record<string, unknown> {
+export function isAllowedEffort(effort: string): effort is AllowedEffort {
+	return (ALLOWED_EFFORTS as readonly string[]).includes(effort);
+}
+
+export function buildOpenAiStreamBody(payload: ChatRequestPayload): Record<string, unknown> {
 	const model = payload.model && isAllowedModel(payload.model) ? payload.model : DEFAULT_MODEL;
+	const effort =
+		payload.effort && isAllowedEffort(payload.effort) ? payload.effort : DEFAULT_EFFORT;
 	const selectedSources = sanitizeSources(payload.selectedSources);
 	const ancestorSummaries = sanitizeAncestors(payload.ancestorSummaries);
 	const graphOverview = sanitizeOverview(payload.graphOverview);
@@ -242,6 +344,153 @@ export function buildOpenAiResponsesBody(payload: ChatRequestPayload): Record<st
 
 	return {
 		model,
+		reasoning: { effort },
+		stream: true,
+		instructions: STREAM_SYSTEM_INSTRUCTIONS,
+		input: [
+			{
+				role: 'user',
+				content: [
+					{
+						type: 'input_text',
+						text: JSON.stringify(contextObject)
+					}
+				]
+			}
+		]
+	};
+}
+
+function formatSseEvent(event: string, data: unknown): string {
+	return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
+function createOpenAiSseProxyStream(
+	upstreamBody: ReadableStream<Uint8Array>,
+	meta: { model: AllowedModel; effort: AllowedEffort; apiKey: string }
+): ReadableStream<Uint8Array> {
+	const encoder = new TextEncoder();
+	const decoder = new TextDecoder();
+
+	return new ReadableStream<Uint8Array>({
+		async start(controller) {
+			const emit = (event: string, data: unknown) => {
+				controller.enqueue(encoder.encode(formatSseEvent(event, data)));
+			};
+
+			emit('start', { model: meta.model, effort: meta.effort });
+
+			const reader = upstreamBody.getReader();
+			let buffer = '';
+			let sawDone = false;
+			let sawError = false;
+
+			const processEventBlock = (block: string) => {
+				const lines = block.split('\n');
+				const dataLines: string[] = [];
+				for (const rawLine of lines) {
+					const line = rawLine.trimEnd();
+					if (line.startsWith('data:')) {
+						dataLines.push(line.slice(5).trimStart());
+					}
+				}
+				if (dataLines.length === 0) return;
+				const rawData = dataLines.join('\n').trim();
+				if (!rawData || rawData === '[DONE]') return;
+
+				let parsed: Record<string, unknown>;
+				try {
+					parsed = JSON.parse(rawData) as Record<string, unknown>;
+				} catch {
+					return;
+				}
+
+				const type = typeof parsed.type === 'string' ? parsed.type : '';
+				if (type === 'response.output_text.delta' && typeof parsed.delta === 'string') {
+					emit('delta', { delta: parsed.delta });
+					return;
+				}
+				if (type === 'response.refusal.delta' && typeof parsed.delta === 'string') {
+					sawError = true;
+					emit('error', { error: parsed.delta.replaceAll(meta.apiKey, '[REDACTED]') });
+					return;
+				}
+				if (type === 'response.failed' || type === 'error') {
+					sawError = true;
+					const errObj =
+						(parsed.error as { message?: string } | undefined) ??
+						((parsed.response as { error?: { message?: string } } | undefined)?.error);
+					const rawMsg =
+						typeof errObj?.message === 'string'
+							? errObj.message
+							: 'OpenAI 스트리밍 중 오류가 발생했습니다.';
+					emit('error', { error: rawMsg.replaceAll(meta.apiKey, '[REDACTED]') });
+					return;
+				}
+				if (type === 'response.completed') {
+					sawDone = true;
+					emit('done', { ok: true, model: meta.model, effort: meta.effort });
+				}
+			};
+
+			try {
+				while (true) {
+					const { value, done } = await reader.read();
+					if (done) break;
+					buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+
+					let boundary = buffer.indexOf('\n\n');
+					while (boundary !== -1) {
+						const block = buffer.slice(0, boundary);
+						buffer = buffer.slice(boundary + 2);
+						processEventBlock(block);
+						boundary = buffer.indexOf('\n\n');
+					}
+				}
+				buffer += decoder.decode();
+				if (buffer.trim()) {
+					processEventBlock(buffer);
+				}
+				if (!sawDone && !sawError) {
+					emit('done', { ok: true, model: meta.model, effort: meta.effort });
+				}
+			} catch (err) {
+				if (!(err instanceof Error && err.name === 'AbortError')) {
+					const msg =
+						err instanceof Error ? err.message : '스트리밍 연결이 중단되었습니다.';
+					emit('error', { error: msg.replaceAll(meta.apiKey, '[REDACTED]') });
+				}
+			} finally {
+				reader.releaseLock();
+				controller.close();
+			}
+		}
+	});
+}
+
+export function buildOpenAiResponsesBody(payload: ChatRequestPayload): Record<string, unknown> {
+	const model = payload.model && isAllowedModel(payload.model) ? payload.model : DEFAULT_MODEL;
+	const effort =
+		payload.effort && isAllowedEffort(payload.effort) ? payload.effort : DEFAULT_EFFORT;
+	const selectedSources = sanitizeSources(payload.selectedSources);
+	const ancestorSummaries = sanitizeAncestors(payload.ancestorSummaries);
+	const graphOverview = sanitizeOverview(payload.graphOverview);
+
+	const contextObject: Record<string, unknown> = {
+		userMessage: truncateText(payload.message.trim(), 12000),
+		selectedCount: selectedSources.length,
+		selectedSources
+	};
+	if (ancestorSummaries.length > 0) {
+		contextObject.ancestorSummaries = ancestorSummaries;
+	}
+	if (graphOverview) {
+		contextObject.graphOverview = graphOverview;
+	}
+
+	return {
+		model,
+		reasoning: { effort },
 		instructions: SYSTEM_INSTRUCTIONS,
 		input: [
 			{
@@ -361,7 +610,7 @@ export function parseOpenAiResponsesOutput(data: unknown): ChatActionResponse {
 
 export async function handleApiRequest(
 	request: Request,
-	env: ApiEnv,
+	_env: ApiEnv = {},
 	fetchImpl: typeof fetch = fetch
 ): Promise<Response> {
 	const url = new URL(request.url);
@@ -371,24 +620,68 @@ export async function handleApiRequest(
 		if (request.method !== 'GET') {
 			return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
 		}
-		const standalone = Boolean(env.OPENAI_API_KEY && env.OPENAI_API_KEY.trim().length > 0);
+		const cookieKey = parseCookie(request.headers.get('cookie'), API_KEY_COOKIE_NAME)?.trim() || '';
 		return jsonResponse({
 			ok: true,
-			standalone,
+			standalone: true,
+			hasKey: Boolean(cookieKey),
+			keyHint: cookieKey ? maskApiKey(cookieKey) : null,
 			defaultModel: DEFAULT_MODEL,
-			models: [...ALLOWED_MODELS]
+			models: [...ALLOWED_MODELS],
+			defaultEffort: DEFAULT_EFFORT,
+			efforts: [...ALLOWED_EFFORTS]
 		});
+	}
+
+	if (pathname === '/api/key') {
+		if (request.method === 'POST') {
+			let rawBody: string;
+			try {
+				rawBody = await request.text();
+			} catch {
+				return jsonResponse({ ok: false, error: '요청 본문을 읽지 못했습니다.' }, 400);
+			}
+			let body: unknown;
+			try {
+				body = JSON.parse(rawBody);
+			} catch {
+				return jsonResponse({ ok: false, error: '유효한 JSON 요청이 아닙니다.' }, 400);
+			}
+			const rawKey =
+				body && typeof body === 'object' ? (body as Record<string, unknown>).apiKey : undefined;
+			const validated = validateApiKey(rawKey);
+			if (!validated.ok) {
+				return jsonResponse({ ok: false, error: validated.error }, 400);
+			}
+			return jsonResponse(
+				{ ok: true, hasKey: true, keyHint: maskApiKey(validated.key) },
+				200,
+				{ 'Set-Cookie': buildKeyCookie(validated.key, request, KEY_COOKIE_MAX_AGE) }
+			);
+		}
+		if (request.method === 'DELETE') {
+			return jsonResponse(
+				{ ok: true, hasKey: false, keyHint: null },
+				200,
+				{ 'Set-Cookie': buildKeyCookie('', request, 0) }
+			);
+		}
+		return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
 	}
 
 	if (pathname === '/api/chat') {
 		if (request.method !== 'POST') {
 			return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
 		}
-		const apiKey = env.OPENAI_API_KEY?.trim();
+		const apiKey = parseCookie(request.headers.get('cookie'), API_KEY_COOKIE_NAME)?.trim() || '';
 		if (!apiKey) {
 			return jsonResponse(
-				{ ok: false, error: '서버에 OPENAI_API_KEY가 설정되어 있지 않습니다.' },
-				503
+				{
+					ok: false,
+					code: 'MISSING_API_KEY',
+					error: 'OpenAI API 키를 먼저 입력해 주세요.'
+				},
+				401
 			);
 		}
 
@@ -432,13 +725,31 @@ export async function handleApiRequest(
 			model = payload.model;
 		}
 
-		const requestBody = buildOpenAiResponsesBody({
+		let effort: AllowedEffort = DEFAULT_EFFORT;
+		if (payload.effort !== undefined && payload.effort !== null && payload.effort !== '') {
+			if (typeof payload.effort !== 'string' || !isAllowedEffort(payload.effort)) {
+				return jsonResponse(
+					{ ok: false, error: `지원하지 않는 effort 값입니다: ${String(payload.effort)}` },
+					400
+				);
+			}
+			effort = payload.effort;
+		}
+
+		const wantStream = payload.stream === true;
+		const reqPayload: ChatRequestPayload = {
 			message,
 			model,
+			effort,
+			stream: wantStream,
 			selectedSources: payload.selectedSources as SelectedSourcePayload[] | undefined,
 			ancestorSummaries: payload.ancestorSummaries as AncestorSummaryPayload[] | undefined,
 			graphOverview: payload.graphOverview as GraphOverviewPayload | undefined
-		});
+		};
+
+		const requestBody = wantStream
+			? buildOpenAiStreamBody(reqPayload)
+			: buildOpenAiResponsesBody(reqPayload);
 
 		let upstream: Response;
 		try {
@@ -446,7 +757,8 @@ export async function handleApiRequest(
 				method: 'POST',
 				headers: {
 					Authorization: `Bearer ${apiKey}`,
-					'Content-Type': 'application/json'
+					'Content-Type': 'application/json',
+					...(wantStream ? { Accept: 'text/event-stream' } : {})
 				},
 				body: JSON.stringify(requestBody),
 				signal: request.signal
@@ -475,6 +787,25 @@ export async function handleApiRequest(
 			return jsonResponse({ ok: false, error: errorMessage }, status);
 		}
 
+		if (wantStream) {
+			if (!upstream.body) {
+				return jsonResponse({ ok: false, error: '스트리밍 응답 본문이 비어 있습니다.' }, 502);
+			}
+			const sseStream = createOpenAiSseProxyStream(upstream.body, {
+				model,
+				effort,
+				apiKey
+			});
+			return new Response(sseStream, {
+				status: 200,
+				headers: {
+					'Content-Type': 'text/event-stream; charset=utf-8',
+					'Cache-Control': 'no-cache, no-transform',
+					'X-Accel-Buffering': 'no'
+				}
+			});
+		}
+
 		let upstreamData: unknown;
 		try {
 			upstreamData = await upstream.json();
@@ -487,6 +818,7 @@ export async function handleApiRequest(
 			return jsonResponse({
 				ok: true,
 				model,
+				effort,
 				...result
 			});
 		} catch (err) {

@@ -47,6 +47,12 @@ export interface DagNode {
 	position: NodePosition;
 	width: number;
 	collapsed?: boolean;
+	/** True while content is being generated just-in-time (e.g., from a clicked [[wiki link]]) */
+	loading?: boolean;
+	/** True while SSE response tokens are actively streaming into this node */
+	streaming?: boolean;
+	/** Canonical [[wiki link]] target name associated with this node */
+	wikiTarget?: string;
 }
 
 export interface DagEdge {

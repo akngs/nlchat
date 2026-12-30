@@ -318,6 +318,17 @@ export class GraphStore {
 		}, delayMs);
 	}
 
+	private normalizeLoadedGraph(doc: GraphDocument): GraphDocument {
+		const needsClean = doc.nodes.some((n) => n.loading || n.streaming);
+		if (!needsClean) return doc;
+		return {
+			...doc,
+			nodes: doc.nodes.map((n) =>
+				n.loading || n.streaming ? { ...n, loading: undefined, streaming: undefined } : n
+			)
+		};
+	}
+
 	async initFromStorage(): Promise<void> {
 		const { backend, index } = await opfsStorage.init();
 		this.storageBackend = backend;
@@ -331,7 +342,7 @@ export class GraphStore {
 		}
 
 		if (loaded) {
-			this.activeGraph = loaded;
+			this.activeGraph = this.normalizeLoadedGraph(loaded);
 			this.graphs = index.graphs;
 			this.isLoaded = true;
 		} else {
@@ -353,7 +364,7 @@ export class GraphStore {
 			this.showToast('그래프를 불러오지 못했습니다.', 'error');
 			return;
 		}
-		this.activeGraph = loaded;
+		this.activeGraph = this.normalizeLoadedGraph(loaded);
 		this.nodeSizes = {};
 		this.anchorPositions = {};
 		this.clearHistory();
@@ -420,7 +431,7 @@ export class GraphStore {
 	}
 
 	async importGraphDoc(doc: GraphDocument): Promise<void> {
-		this.activeGraph = doc;
+		this.activeGraph = this.normalizeLoadedGraph(doc);
 		this.nodeSizes = {};
 		this.anchorPositions = {};
 		this.clearHistory();
@@ -483,6 +494,22 @@ export class GraphStore {
 	// -------- Selection / Context Basket --------
 	get hasAnyTextSelection(): boolean {
 		return this.stagedItems.some((i) => i.kind === 'text');
+	}
+
+	get activeComposerNodeId(): string | null {
+		if (
+			this.liveSelection &&
+			this.activeGraph.nodes.some((n) => n.id === this.liveSelection!.nodeId)
+		) {
+			return this.liveSelection.nodeId;
+		}
+		for (let i = this.stagedItems.length - 1; i >= 0; i--) {
+			const nodeId = this.stagedItems[i].nodeId;
+			if (this.activeGraph.nodes.some((n) => n.id === nodeId)) {
+				return nodeId;
+			}
+		}
+		return null;
 	}
 
 	selectWholeNode(nodeId: string, multi: boolean): void {
@@ -677,7 +704,7 @@ export class GraphStore {
 		let y: number;
 
 		if (options?.fitReading) {
-			const maxFitZoom = Math.min((availW - 80) / size.width, (availH - 110) / size.height);
+			const maxFitZoom = Math.min((availW - 80) / size.width, (availH - 180) / size.height);
 			zoom =
 				maxFitZoom >= 0.85
 					? Math.min(1.08, Math.max(0.95, Math.min(1.05, maxFitZoom)))
@@ -687,7 +714,7 @@ export class GraphStore {
 			x = (availW - size.width * zoom) / 2 - node.position.x * zoom;
 			const renderedH = size.height * zoom;
 			const topScreenY =
-				renderedH <= availH - 120 ? Math.max(60, (availH - renderedH) * 0.38) : 60;
+				renderedH <= availH - 190 ? Math.max(48, (availH - renderedH - 96) * 0.36) : 48;
 			y = topScreenY - node.position.y * zoom;
 		} else {
 			const centerX = node.position.x + size.width / 2;
@@ -1158,6 +1185,287 @@ export class GraphStore {
 		this.activeGraph.updatedAt = new Date().toISOString();
 		void this.persistImmediate();
 		return true;
+	}
+
+	// -------- Wiki link / placeholder node lifecycle --------
+	findNodeByWikiTarget(target: string): DagNode | null {
+		const key = target.trim().toLowerCase();
+		if (!key) return null;
+		return (
+			this.activeGraph.nodes.find((n) => (n.wikiTarget ?? '').trim().toLowerCase() === key) ??
+			this.activeGraph.nodes.find((n) => n.title.trim().toLowerCase() === key) ??
+			null
+		);
+	}
+
+	linkExistingNodeFromWiki(
+		fromNodeId: string,
+		targetNodeId: string,
+		anchor: TextAnchor
+	): { ok: boolean; linked: boolean } {
+		const target = this.activeGraph.nodes.find((n) => n.id === targetNodeId);
+		if (!target) return { ok: false, linked: false };
+
+		const alreadyLinked = this.activeGraph.edges.some(
+			(e) => e.fromNodeId === fromNodeId && e.toNodeId === targetNodeId
+		);
+		if (
+			alreadyLinked ||
+			fromNodeId === targetNodeId ||
+			wouldCreateCycle(this.activeGraph.edges, fromNodeId, targetNodeId)
+		) {
+			this.focusNode(targetNodeId, { fitReading: true, animate: true });
+			return { ok: true, linked: false };
+		}
+
+		const now = new Date().toISOString();
+		const newEdge: DagEdge = {
+			id: makeId('e'),
+			fromNodeId,
+			toNodeId: targetNodeId,
+			anchors: [{ ...anchor, id: anchor.id || makeId('anc') }],
+			createdAt: now
+		};
+		this.pushHistorySnapshot();
+		this.activeGraph.edges = [...this.activeGraph.edges, newEdge];
+		this.activeGraph.updatedAt = now;
+		this.focusNode(targetNodeId, { fitReading: true, animate: true });
+		void this.persistImmediate();
+		return { ok: true, linked: true };
+	}
+
+	createWikiPlaceholderNode(input: {
+		fromNodeId: string;
+		target: string;
+		label: string;
+		anchor: TextAnchor;
+	}): { ok: boolean; node?: DagNode; edge?: DagEdge; error?: string } {
+		const parent = this.activeGraph.nodes.find((n) => n.id === input.fromNodeId);
+		if (!parent) {
+			return { ok: false, error: `부모 노드 "${input.fromNodeId}"를 찾을 수 없습니다.` };
+		}
+
+		const nodeMap = new Map(this.activeGraph.nodes.map((n) => [n.id, n]));
+		let seq = this.activeGraph.nextNodeSeq;
+		let newId = `n${seq}`;
+		while (nodeMap.has(newId)) {
+			seq++;
+			newId = `n${seq}`;
+		}
+		this.activeGraph.nextNodeSeq = seq + 1;
+
+		const position = computeNewNodePosition(
+			this.activeGraph.nodes,
+			this.activeGraph.edges,
+			[input.fromNodeId],
+			this.nodeSizes
+		);
+		const now = new Date().toISOString();
+		const newNode: DagNode = {
+			id: newId,
+			title: input.target,
+			wikiTarget: input.target,
+			summary: '',
+			userPrompt: `${input.target}에 대해 설명해줘`,
+			markdown: '',
+			responseHtml: '',
+			responseText: '',
+			createdAt: now,
+			updatedAt: now,
+			position,
+			width: DEFAULT_NODE_WIDTH,
+			loading: true
+		};
+		const newEdge: DagEdge = {
+			id: makeId('e'),
+			fromNodeId: input.fromNodeId,
+			toNodeId: newId,
+			anchors: [{ ...input.anchor, id: input.anchor.id || makeId('anc') }],
+			createdAt: now
+		};
+
+		this.pushHistorySnapshot();
+		this.activeGraph.nodes = [...this.activeGraph.nodes, newNode];
+		this.activeGraph.edges = [...this.activeGraph.edges, newEdge];
+		this.activeGraph.updatedAt = now;
+		this.pendingFocusNodeId = newId;
+		this.focusNode(newId, { fitReading: true, animate: true });
+		void this.persistImmediate();
+		return { ok: true, node: newNode, edge: newEdge };
+	}
+
+	fillPlaceholderNode(
+		nodeId: string,
+		rawMarkdown: string
+	): { ok: boolean; node?: DagNode; error?: string } {
+		const idx = this.activeGraph.nodes.findIndex((n) => n.id === nodeId);
+		if (idx === -1) {
+			return { ok: false, error: `노드 "${nodeId}"를 찾을 수 없습니다.` };
+		}
+		const current = this.activeGraph.nodes[idx];
+		const payload = this.resolveMarkdownPayload(rawMarkdown, current.wikiTarget || current.title);
+		const updated: DagNode = {
+			...current,
+			title: payload.title,
+			summary: payload.summary,
+			userPrompt: payload.userPrompt || current.userPrompt,
+			markdown: payload.markdown,
+			responseHtml: payload.responseHtml,
+			responseText: payload.responseText,
+			loading: undefined,
+			updatedAt: new Date().toISOString()
+		};
+		const nextNodes = [...this.activeGraph.nodes];
+		nextNodes[idx] = updated;
+		this.activeGraph.nodes = nextNodes;
+		this.activeGraph.updatedAt = updated.updatedAt;
+		this.pendingFocusNodeId = nodeId;
+		this.focusNode(nodeId, { fitReading: true, animate: true });
+		void this.persistImmediate();
+		return { ok: true, node: updated };
+	}
+
+	createStreamingNode(input: {
+		title: string;
+		userPrompt: string;
+		effectiveSources?: EffectiveSource[];
+		wikiTarget?: string;
+		selectAfter?: boolean;
+	}): { ok: boolean; node?: DagNode; edges?: DagEdge[]; error?: string } {
+		const nodeMap = new Map(this.activeGraph.nodes.map((n) => [n.id, n]));
+		const resolvedSources: EffectiveSource[] = [];
+		if (input.effectiveSources && input.effectiveSources.length > 0) {
+			for (const src of input.effectiveSources) {
+				if (!nodeMap.has(src.nodeId)) continue;
+				resolvedSources.push({
+					nodeId: src.nodeId,
+					wholeNode: src.wholeNode,
+					anchors: src.anchors.map((a) => ({ ...a }))
+				});
+			}
+		}
+
+		let seq = this.activeGraph.nextNodeSeq;
+		let newId = `n${seq}`;
+		while (nodeMap.has(newId)) {
+			seq++;
+			newId = `n${seq}`;
+		}
+		this.activeGraph.nextNodeSeq = seq + 1;
+
+		const parentIds = resolvedSources.map((s) => s.nodeId);
+		const position = computeNewNodePosition(
+			this.activeGraph.nodes,
+			this.activeGraph.edges,
+			parentIds,
+			this.nodeSizes
+		);
+		const now = new Date().toISOString();
+		const newNode: DagNode = {
+			id: newId,
+			title: input.title,
+			summary: '',
+			userPrompt: input.userPrompt,
+			markdown: '',
+			responseHtml: '',
+			responseText: '',
+			createdAt: now,
+			updatedAt: now,
+			position,
+			width: DEFAULT_NODE_WIDTH,
+			loading: true,
+			streaming: true,
+			...(input.wikiTarget ? { wikiTarget: input.wikiTarget } : {})
+		};
+		const newEdges: DagEdge[] = resolvedSources.map((src) => ({
+			id: makeId('e'),
+			fromNodeId: src.nodeId,
+			toNodeId: newId,
+			anchors: src.anchors.map((a) => ({ ...a, id: a.id || makeId('anc') })),
+			createdAt: now
+		}));
+
+		this.pushHistorySnapshot();
+		this.activeGraph.nodes = [...this.activeGraph.nodes, newNode];
+		this.activeGraph.edges = [...this.activeGraph.edges, ...newEdges];
+		this.activeGraph.updatedAt = now;
+
+		if (input.selectAfter !== false) {
+			this.selectWholeNode(newId, false);
+		}
+		this.pendingFocusNodeId = newId;
+		this.focusNode(newId, { fitReading: true, animate: true });
+		void this.persistImmediate();
+		return { ok: true, node: newNode, edges: newEdges };
+	}
+
+	updateStreamingNode(
+		nodeId: string,
+		patch: { title?: string; summary?: string; userPrompt?: string; markdown?: string }
+	): void {
+		const node = this.activeGraph.nodes.find((n) => n.id === nodeId);
+		if (!node) return;
+		if (patch.title) node.title = patch.title;
+		if (patch.summary !== undefined) node.summary = patch.summary;
+		if (patch.userPrompt) node.userPrompt = patch.userPrompt;
+		if (patch.markdown !== undefined) {
+			node.markdown = patch.markdown;
+			node.loading = patch.markdown.trim().length === 0;
+		}
+		node.streaming = true;
+		node.updatedAt = new Date().toISOString();
+	}
+
+	finalizeStreamingNode(
+		nodeId: string,
+		rawMarkdown: string
+	): { ok: boolean; node?: DagNode; error?: string } {
+		const idx = this.activeGraph.nodes.findIndex((n) => n.id === nodeId);
+		if (idx === -1) {
+			return { ok: false, error: `노드 "${nodeId}"를 찾을 수 없습니다.` };
+		}
+		const current = this.activeGraph.nodes[idx];
+		const payload = this.resolveMarkdownPayload(rawMarkdown, current.wikiTarget || current.title);
+		const updated: DagNode = {
+			...current,
+			title: payload.title,
+			summary: payload.summary,
+			userPrompt: payload.userPrompt || current.userPrompt,
+			markdown: payload.markdown,
+			responseHtml: payload.responseHtml,
+			responseText: payload.responseText,
+			loading: undefined,
+			streaming: undefined,
+			updatedAt: new Date().toISOString()
+		};
+		const nextNodes = [...this.activeGraph.nodes];
+		nextNodes[idx] = updated;
+		this.activeGraph.nodes = nextNodes;
+		this.activeGraph.updatedAt = updated.updatedAt;
+		void this.persistImmediate();
+		return { ok: true, node: updated };
+	}
+
+	removePlaceholderNode(nodeId: string, force = false): void {
+		const node = this.activeGraph.nodes.find((n) => n.id === nodeId);
+		if (!node || (!force && !node.loading && !node.streaming)) return;
+		this.activeGraph.nodes = this.activeGraph.nodes.filter((n) => n.id !== nodeId);
+		this.activeGraph.edges = this.activeGraph.edges.filter(
+			(e) => e.fromNodeId !== nodeId && e.toNodeId !== nodeId
+		);
+		this.stagedItems = this.stagedItems.filter((i) => i.nodeId !== nodeId);
+		if (this.liveSelection?.nodeId === nodeId) this.liveSelection = null;
+		const nextSizes = { ...this.nodeSizes };
+		delete nextSizes[nodeId];
+		this.nodeSizes = nextSizes;
+		const ancPrefix = `${nodeId}:`;
+		const nextAnchorPos: Record<string, AnchorRect> = {};
+		for (const [key, val] of Object.entries(this.anchorPositions)) {
+			if (!key.startsWith(ancPrefix)) nextAnchorPos[key] = val;
+		}
+		this.anchorPositions = nextAnchorPos;
+		this.activeGraph.updatedAt = new Date().toISOString();
+		void this.persistImmediate();
 	}
 
 	moveNode(nodeId: string, x: number, y: number): void {

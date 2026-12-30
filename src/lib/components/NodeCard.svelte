@@ -3,6 +3,7 @@
 	import {
 		applyHighlightsToElement,
 		buildAnchorFromElement,
+		buildAnchorFromInlineElement,
 		captureSelectionInNode,
 		findSelectableElement,
 		indexSelectableElements,
@@ -12,6 +13,7 @@
 	import { renderMarkdownIntoElement } from '$lib/markdown/render';
 	import { sanitizeResponseHtml } from '$lib/html/sanitize';
 	import { graphStore } from '$lib/state/graphStore.svelte';
+	import { standaloneStore } from '$lib/state/standaloneStore.svelte';
 	import type { AnchorRect, AnchorSection, DagNode } from '$lib/types/graph';
 
 	interface Props {
@@ -28,6 +30,19 @@
 	let dragMoved = false;
 	let suppressHeaderClick = false;
 	let dragOffset = { startX: 0, startY: 0, origX: 0, origY: 0 };
+	let elapsedSec = $state(0);
+
+	$effect(() => {
+		if (!node.loading) {
+			elapsedSec = 0;
+			return;
+		}
+		elapsedSec = 0;
+		const timer = setInterval(() => {
+			elapsedSec += 1;
+		}, 1000);
+		return () => clearInterval(timer);
+	});
 
 	const isWholeSelected = $derived(graphStore.isNodeWholeSelected(node.id));
 	const hasStagedText = $derived(graphStore.hasNodeStagedText(node.id));
@@ -86,6 +101,36 @@
 	const sanitizedResponse = $derived(sanitizeResponseHtml(node.responseHtml));
 	const promptHighlights = $derived(buildHighlights('prompt'));
 	const responseHighlights = $derived(buildHighlights('response'));
+
+	const wikiLinkStates = $derived.by(() => {
+		const resolved = new Set<string>();
+		const loading = new Set<string>();
+		for (const n of graphStore.activeGraph.nodes) {
+			const keys = [n.wikiTarget, n.title]
+				.map((s) => (s ?? '').trim().toLowerCase())
+				.filter(Boolean);
+			for (const k of keys) {
+				if (n.loading) loading.add(k);
+				else resolved.add(k);
+			}
+		}
+		return { resolved, loading };
+	});
+
+	$effect(() => {
+		const body = bodyEl;
+		const states = wikiLinkStates;
+		if (!body || node.loading) return;
+		const btns = body.querySelectorAll('button.nl-wikilink');
+		for (const btn of btns) {
+			const key = (btn.getAttribute('data-wikilink') ?? '').trim().toLowerCase();
+			btn.classList.toggle('nl-wikilink--loading', Boolean(key && states.loading.has(key)));
+			btn.classList.toggle(
+				'nl-wikilink--resolved',
+				Boolean(key && !states.loading.has(key) && states.resolved.has(key))
+			);
+		}
+	});
 
 	function measureAnchors() {
 		const card = cardEl;
@@ -291,6 +336,29 @@
 		const container = e.currentTarget as HTMLElement;
 		const target = e.target as HTMLElement;
 
+		// Single-click [[wiki link]] works immediately even on inactive cards
+		const wikiBtn = target.closest('button.nl-wikilink') as HTMLElement | null;
+		if (wikiBtn && !e.shiftKey) {
+			e.stopPropagation();
+			const wikiTarget = (wikiBtn.getAttribute('data-wikilink') ?? '').trim();
+			if (!wikiTarget) return;
+			const label = wikiBtn.textContent?.trim() || wikiTarget;
+			const anchor = buildAnchorFromInlineElement(wikiBtn, container, 'response');
+			const paragraphContext = wikiBtn
+				.closest('p, li, blockquote, td, th')
+				?.textContent?.replace(/\s+/g, ' ')
+				.trim()
+				.slice(0, 500);
+			void standaloneStore.openWikiLink(graphStore, {
+				fromNodeId: node.id,
+				target: wikiTarget,
+				label,
+				anchor,
+				paragraphContext
+			});
+			return;
+		}
+
 		// Inactive card: first click activates & selects whole card (Shift+Click toggles multi-card selection).
 		// Exception: Shift+Click when text/elements are already staged allows cross-card element selection.
 		if (!isActive) {
@@ -481,37 +549,94 @@
 			</div>
 		{/if}
 
-		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<!-- svelte-ignore a11y_click_events_have_key_events -->
-		<!-- svelte-ignore a11y_mouse_events_have_key_events -->
-		<div
-			bind:this={bodyEl}
-			class={['node-body', 'nl-html-content', isActive && 'scrollable']}
-			data-node-id={node.id}
-			data-node-section="response"
-			onpointerdown={(e) => e.stopPropagation()}
-			onmousedown={handleBodyMouseDown}
-			onmouseup={(e) => handleSelectionEnd(e, 'response')}
-			onkeyup={(e) => handleSelectionEnd(e, 'response')}
-			onmousemove={handleBodyMouseMove}
-			onmouseleave={handleBodyMouseLeave}
-			onscroll={scheduleMeasureAnchors}
-			onclick={handleBodyClick}
-			onmouseover={handleMarkOver}
-			onmouseout={handleMarkOut}
-			{@attach (el: HTMLElement) => {
-				hoveredEl = null;
-				if (node.markdown !== undefined) {
-					renderMarkdownIntoElement(el, node.markdown);
-				} else {
-					el.innerHTML = sanitizedResponse;
-					renderMathInContainer(el);
-				}
-				indexSelectableElements(el);
-				applyHighlightsToElement(el, responseHighlights);
-				scheduleMeasureAnchors();
-			}}
-		></div>
+		{#if node.loading}
+			<div class="node-loading" aria-live="polite">
+				<div class="loading-bar loading-bar--lg"></div>
+				<div class="loading-bar loading-bar--md"></div>
+				<div class="loading-bar loading-bar--sm"></div>
+				<div class="loading-footer">
+					<span class="loading-label">
+						생각하는 중…{elapsedSec > 0 ? ` ${elapsedSec}s` : ''}
+					</span>
+					<button
+						type="button"
+						class="loading-cancel"
+						onclick={(e) => {
+							e.stopPropagation();
+							standaloneStore.cancelNodeGeneration(node.id, graphStore);
+						}}
+					>
+						취소
+					</button>
+				</div>
+			</div>
+		{:else}
+			<!-- svelte-ignore a11y_no_static_element_interactions -->
+			<!-- svelte-ignore a11y_click_events_have_key_events -->
+			<!-- svelte-ignore a11y_mouse_events_have_key_events -->
+			<div
+				bind:this={bodyEl}
+				class={['node-body', 'nl-html-content', (isActive || node.streaming) && 'scrollable']}
+				data-node-id={node.id}
+				data-node-section="response"
+				onpointerdown={(e) => e.stopPropagation()}
+				onmousedown={handleBodyMouseDown}
+				onmouseup={(e) => handleSelectionEnd(e, 'response')}
+				onkeyup={(e) => handleSelectionEnd(e, 'response')}
+				onmousemove={handleBodyMouseMove}
+				onmouseleave={handleBodyMouseLeave}
+				onscroll={scheduleMeasureAnchors}
+				onclick={handleBodyClick}
+				onmouseover={handleMarkOver}
+				onmouseout={handleMarkOut}
+				{@attach (el: HTMLElement) => {
+					hoveredEl = null;
+					const wasNearBottom =
+						el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+					if (node.markdown !== undefined) {
+						renderMarkdownIntoElement(el, node.markdown, {
+							streaming: Boolean(node.streaming)
+						});
+					} else {
+						el.innerHTML = sanitizedResponse;
+						renderMathInContainer(el);
+					}
+					const states = wikiLinkStates;
+					for (const btn of el.querySelectorAll('button.nl-wikilink')) {
+						const key = (btn.getAttribute('data-wikilink') ?? '').trim().toLowerCase();
+						btn.classList.toggle('nl-wikilink--loading', Boolean(key && states.loading.has(key)));
+						btn.classList.toggle(
+							'nl-wikilink--resolved',
+							Boolean(key && !states.loading.has(key) && states.resolved.has(key))
+						);
+					}
+					indexSelectableElements(el);
+					applyHighlightsToElement(el, responseHighlights);
+					if (node.streaming && wasNearBottom) {
+						el.scrollTop = el.scrollHeight;
+					}
+					scheduleMeasureAnchors();
+				}}
+			></div>
+			{#if node.streaming}
+				<div class="streaming-footer" aria-live="polite">
+					<span class="streaming-status">
+						<span class="streaming-dot" aria-hidden="true"></span>
+						생성 중…
+					</span>
+					<button
+						type="button"
+						class="loading-cancel"
+						onclick={(e) => {
+							e.stopPropagation();
+							standaloneStore.cancelNodeGeneration(node.id, graphStore);
+						}}
+					>
+						중지
+					</button>
+				</div>
+			{/if}
+		{/if}
 	{/if}
 </article>
 
@@ -741,5 +866,105 @@
 	.node-body.scrollable {
 		overflow-y: auto;
 		overscroll-behavior: contain;
+	}
+
+	.node-loading {
+		display: flex;
+		flex-direction: column;
+		gap: 9px;
+		padding: 14px 14px 12px;
+	}
+
+	.loading-bar {
+		height: 11px;
+		border-radius: 999px;
+		background: linear-gradient(90deg, #eef2f7 25%, #e2e8f0 50%, #eef2f7 75%);
+		background-size: 200% 100%;
+		animation: nl-shimmer 1.3s ease-in-out infinite;
+	}
+
+	.loading-bar--lg {
+		width: 92%;
+	}
+
+	.loading-bar--md {
+		width: 76%;
+	}
+
+	.loading-bar--sm {
+		width: 54%;
+	}
+
+	.loading-footer {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		margin-top: 4px;
+	}
+
+	.loading-label {
+		font-size: 12px;
+		color: var(--text-muted);
+	}
+
+	.loading-cancel {
+		border: 1px solid var(--border-subtle);
+		background: var(--bg-surface);
+		color: var(--text-secondary);
+		font-size: 11.5px;
+		font-weight: 500;
+		padding: 3px 9px;
+		border-radius: var(--radius-sm);
+	}
+
+	.loading-cancel:hover {
+		border-color: var(--danger-border);
+		color: var(--danger);
+		background: var(--danger-soft);
+	}
+
+	.streaming-footer {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: 6px 14px 10px;
+		border-top: 1px dashed var(--border-subtle);
+	}
+
+	.streaming-status {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		font-size: 11.5px;
+		color: var(--text-muted);
+	}
+
+	.streaming-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: var(--accent);
+		animation: nl-pulse-dot 1s ease-in-out infinite;
+	}
+
+	@keyframes nl-pulse-dot {
+		0%,
+		100% {
+			opacity: 0.35;
+			transform: scale(0.85);
+		}
+		50% {
+			opacity: 1;
+			transform: scale(1.1);
+		}
+	}
+
+	@keyframes nl-shimmer {
+		0% {
+			background-position: 200% 0;
+		}
+		100% {
+			background-position: -200% 0;
+		}
 	}
 </style>

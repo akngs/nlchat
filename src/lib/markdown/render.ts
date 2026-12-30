@@ -17,19 +17,97 @@ function escapeHtml(text: string): string {
 		.replace(/"/g, '&quot;');
 }
 
+export interface WikiLinkRef {
+	target: string;
+	label: string;
+}
+
+const WIKI_LINK_REGEX = /^\[\[([^\]\n|[]+?)(?:\|([^\]\n[]+?))?\]\]/;
+
+export function extractWikiLinksFromMarkdown(markdown: string): WikiLinkRef[] {
+	if (!markdown || !markdown.includes('[[')) return [];
+	const { maskedMarkdown } = extractMathPlaceholders(markdown);
+	const links: WikiLinkRef[] = [];
+	const lines = maskedMarkdown.split('\n');
+	let inFence = false;
+	let fencePrefix = '';
+	const globalRe = /\[\[([^\]\n|[]+?)(?:\|([^\]\n[]+?))?\]\]/g;
+
+	for (const line of lines) {
+		const trimmed = line.trimStart();
+		if (!inFence && (trimmed.startsWith('```') || trimmed.startsWith('~~~'))) {
+			inFence = true;
+			fencePrefix = trimmed.slice(0, 3);
+			continue;
+		}
+		if (inFence) {
+			if (trimmed.startsWith(fencePrefix) && trimmed.slice(3).trim() === '') {
+				inFence = false;
+				fencePrefix = '';
+			}
+			continue;
+		}
+		const withoutInlineCode = line.replace(/`[^`]*`/g, '');
+		let m: RegExpExecArray | null;
+		globalRe.lastIndex = 0;
+		while ((m = globalRe.exec(withoutInlineCode)) !== null) {
+			const target = m[1].trim();
+			const label = (m[2] ?? m[1]).trim();
+			if (target) links.push({ target, label });
+		}
+	}
+	return links;
+}
+
+function maskUnclosedStreamingBlocks(markdown: string): string {
+	const lines = markdown.split('\n');
+	let openStart = -1;
+	let openFence = '';
+	let openLang = '';
+
+	for (let i = 0; i < lines.length; i++) {
+		const trimmed = lines[i].trimStart();
+		if (openStart === -1) {
+			const m = trimmed.match(/^(`{3,}|~{3,})\s*([^\s`~]*)/);
+			if (m) {
+				openStart = i;
+				openFence = m[1][0].repeat(m[1].length);
+				openLang = (m[2] ?? '').toLowerCase();
+			}
+		} else {
+			if (trimmed.startsWith(openFence) && trimmed.slice(openFence.length).trim() === '') {
+				openStart = -1;
+				openFence = '';
+				openLang = '';
+			}
+		}
+	}
+
+	if (openStart !== -1 && (openLang === 'mermaid' || openLang === 'svg')) {
+		const label = openLang === 'mermaid' ? '다이어그램 작성 중…' : 'SVG 작성 중…';
+		return [
+			...lines.slice(0, openStart),
+			`<div class="nl-mermaid-streaming">${label}</div>`
+		].join('\n');
+	}
+	return markdown;
+}
+
 /**
- * Compiles extended Markdown (GFM + MathJax placeholders + Pele Mermaid placeholders + embedded SVG)
+ * Compiles extended Markdown (GFM + MathJax placeholders + Pele Mermaid placeholders + Wiki Links + embedded SVG)
  * into sanitized HTML ready for hydration.
  */
 export function compileExtendedMarkdown(
 	markdown: string,
-	win?: Parameters<typeof sanitizeResponseHtml>[1]
+	win?: Parameters<typeof sanitizeResponseHtml>[1],
+	options?: { streaming?: boolean }
 ): CompiledMarkdown {
 	if (!markdown) {
 		return { sanitizedHtml: '', mathItems: [], mermaidBlocks: [] };
 	}
 
-	const { maskedMarkdown, mathItems } = extractMathPlaceholders(markdown);
+	const prepared = options?.streaming ? maskUnclosedStreamingBlocks(markdown) : markdown;
+	const { maskedMarkdown, mathItems } = extractMathPlaceholders(prepared);
 	const mermaidBlocks: string[] = [];
 
 	const marked = new Marked({ gfm: true, breaks: false });
@@ -48,7 +126,35 @@ export function compileExtendedMarkdown(
 				const cls = normalizedLang ? ` class="language-${escapeHtml(normalizedLang)}"` : '';
 				return `<pre><code${cls}>${escapeHtml(text)}</code></pre>\n`;
 			}
-		}
+		},
+		extensions: [
+			{
+				name: 'wikilink',
+				level: 'inline',
+				start(src: string) {
+					const idx = src.indexOf('[[');
+					return idx === -1 ? undefined : idx;
+				},
+				tokenizer(src: string) {
+					const match = WIKI_LINK_REGEX.exec(src);
+					if (!match) return undefined;
+					const target = match[1].trim();
+					const label = (match[2] ?? match[1]).trim();
+					if (!target) return undefined;
+					return {
+						type: 'wikilink',
+						raw: match[0],
+						target,
+						label
+					};
+				},
+				renderer(token) {
+					const target = String(token.target ?? '');
+					const label = String(token.label ?? target);
+					return `<button type="button" class="nl-wikilink" data-wikilink="${escapeHtml(target)}">${escapeHtml(label)}</button>`;
+				}
+			}
+		]
 	});
 
 	const rawHtml = marked.parse(maskedMarkdown) as string;
@@ -103,9 +209,17 @@ export function hydrateTrustedBlocks(
 /**
  * Renders extended Markdown directly into a DOM container with Pele Mermaid & MathJax SVG hydration.
  */
-export function renderMarkdownIntoElement(containerEl: HTMLElement, markdown: string): void {
+export function renderMarkdownIntoElement(
+	containerEl: HTMLElement,
+	markdown: string,
+	options?: { streaming?: boolean }
+): void {
 	const win = containerEl.ownerDocument.defaultView ?? undefined;
-	const { sanitizedHtml, mathItems, mermaidBlocks } = compileExtendedMarkdown(markdown, win);
+	const { sanitizedHtml, mathItems, mermaidBlocks } = compileExtendedMarkdown(
+		markdown,
+		win,
+		options
+	);
 	containerEl.innerHTML = sanitizedHtml;
 	hydrateTrustedBlocks(containerEl, mathItems, mermaidBlocks);
 }

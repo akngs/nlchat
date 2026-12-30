@@ -434,7 +434,7 @@ export function autoLayoutDag(
 	return positions;
 }
 
-const STARTER_MARKDOWN = `이 캔버스는 **WebMCP**를 통해 ChatGPT 앱과 실시간으로 연결되는 **비선형 DAG 대화 UI**입니다. 응답은 확장 **Markdown**(Mermaid · MathJax · 인라인 SVG)으로 작성되며 **OPFS**에 저장됩니다.
+const STARTER_MARKDOWN = `이 캔버스는 **WebMCP**를 통해 ChatGPT 앱과 실시간으로 연결되는 [[비선형 DAG 대화]] UI입니다. 응답은 [[확장 마크다운]](Mermaid · MathJax · 인라인 SVG)으로 작성되며 **OPFS**에 저장됩니다.
 
 \`\`\`mermaid
 flowchart TB

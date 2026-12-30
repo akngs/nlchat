@@ -1,8 +1,8 @@
 import { sveltekit } from '@sveltejs/kit/vite';
-import { defineConfig, loadEnv, type Plugin } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { handleApiRequest } from './cloudflare/src/api';
 
-function nlchatApiDev(openAiApiKey: string | undefined): Plugin {
+function nlchatApiDev(): Plugin {
 	return {
 		name: 'nlchat-api-dev',
 		configureServer(server) {
@@ -12,7 +12,12 @@ function nlchatApiDev(openAiApiKey: string | undefined): Plugin {
 					next();
 					return;
 				}
-				const proto = 'http';
+				const xfProto = req.headers['x-forwarded-proto'];
+				const proto =
+					(Array.isArray(xfProto) ? xfProto[0] : xfProto)?.split(',')[0]?.trim().toLowerCase() ===
+					'https'
+						? 'https'
+						: 'http';
 				const host = req.headers.host || '127.0.0.1';
 				const fullUrl = `${proto}://${host}${rawUrl}`;
 				const abortController = new AbortController();
@@ -48,13 +53,42 @@ function nlchatApiDev(openAiApiKey: string | undefined): Plugin {
 						signal: abortController.signal
 					});
 
-					const webRes = await handleApiRequest(webReq, { OPENAI_API_KEY: openAiApiKey });
+					const webRes = await handleApiRequest(webReq);
 					res.statusCode = webRes.status;
+					const setCookies =
+						typeof (webRes.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie ===
+						'function'
+							? (webRes.headers as Headers & { getSetCookie: () => string[] }).getSetCookie()
+							: [];
 					webRes.headers.forEach((value, key) => {
+						if (key.toLowerCase() === 'set-cookie') return;
 						res.setHeader(key, value);
 					});
-					const arrayBuf = await webRes.arrayBuffer();
-					res.end(Buffer.from(arrayBuf));
+					if (setCookies.length > 0) {
+						res.setHeader('set-cookie', setCookies);
+					}
+					if (webRes.body) {
+						res.flushHeaders?.();
+						const reader = webRes.body.getReader();
+						try {
+							while (true) {
+								if (res.writableEnded || abortController.signal.aborted) {
+									await reader.cancel().catch(() => {});
+									break;
+								}
+								const { value, done } = await reader.read();
+								if (done) break;
+								if (value && value.byteLength > 0 && !res.writableEnded) {
+									res.write(Buffer.from(value));
+								}
+							}
+						} finally {
+							reader.releaseLock();
+						}
+						if (!res.writableEnded) res.end();
+					} else {
+						res.end();
+					}
 				} catch (err) {
 					if (!res.headersSent) {
 						res.statusCode = 500;
@@ -74,25 +108,22 @@ function nlchatApiDev(openAiApiKey: string | undefined): Plugin {
 	};
 }
 
-export default defineConfig(({ mode }) => {
-	const env = loadEnv(mode, process.cwd(), '');
-	return {
-		plugins: [nlchatApiDev(env.OPENAI_API_KEY), sveltekit()],
-		define: {
-			PACKAGE_VERSION: JSON.stringify('3.2.1')
-		},
-		optimizeDeps: {
-			esbuildOptions: {
-				define: {
-					PACKAGE_VERSION: JSON.stringify('3.2.1')
-				}
+export default defineConfig({
+	plugins: [nlchatApiDev(), sveltekit()],
+	define: {
+		PACKAGE_VERSION: JSON.stringify('3.2.1')
+	},
+	optimizeDeps: {
+		esbuildOptions: {
+			define: {
+				PACKAGE_VERSION: JSON.stringify('3.2.1')
 			}
-		},
-		server: {
-			allowedHosts: ['.ts.net']
-		},
-		preview: {
-			allowedHosts: ['.ts.net']
 		}
-	};
+	},
+	server: {
+		allowedHosts: ['.ts.net']
+	},
+	preview: {
+		allowedHosts: ['.ts.net']
+	}
 });

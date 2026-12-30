@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import { JSDOM } from 'jsdom';
 import { applyHighlightsToElement, extractInlineLinkAnchors, indexSelectableElements } from '../html/anchors';
-import { parseFrontmatter, serializeFrontmatter } from '../markdown/frontmatter';
+import { parseFrontmatter, parseStreamingMarkdown, serializeFrontmatter } from '../markdown/frontmatter';
 import {
 	compileExtendedMarkdown,
+	extractWikiLinksFromMarkdown,
 	hydrateTrustedBlocks,
 	markdownToPlainText,
 	renderMarkdownIntoElement,
@@ -98,5 +99,65 @@ flowchart LR
 			{ id: 'h1', kind: 'edge', edgeId: 'e1', targetNodeId: 'n2', anchor: anchorsByTargetId.n2[0] }
 		]);
 		expect(el.querySelector('mark.nl-mark')?.textContent).toBe('linked phrase');
+	});
+
+	test('compiles [[Wiki Links]] with optional alias and ignores code/math blocks', () => {
+		const { window: win } = new JSDOM('');
+		const md = `Explore [[Transformer]] and [[Attention Mechanism|어텐션]] together.
+
+Inline code \`[[NotALink]]\` and math $[[a_b]]$ stay untouched.
+
+\`\`\`md
+[[CodeFenceLink]]
+\`\`\``;
+
+		const refs = extractWikiLinksFromMarkdown(md);
+		expect(refs).toEqual([
+			{ target: 'Transformer', label: 'Transformer' },
+			{ target: 'Attention Mechanism', label: '어텐션' }
+		]);
+
+		const el = win.document.createElement('div');
+		renderMarkdownIntoElement(el, md);
+		const buttons = Array.from(el.querySelectorAll('button.nl-wikilink'));
+		expect(buttons).toHaveLength(2);
+		expect(buttons[0].getAttribute('type')).toBe('button');
+		expect(buttons[0].getAttribute('data-wikilink')).toBe('Transformer');
+		expect(buttons[0].textContent).toBe('Transformer');
+		expect(buttons[1].getAttribute('data-wikilink')).toBe('Attention Mechanism');
+		expect(buttons[1].textContent).toBe('어텐션');
+
+		const plain = markdownToPlainText(md, win.document);
+		expect(plain).toContain('Transformer');
+		expect(plain).toContain('어텐션');
+		expect(plain).not.toContain('[[Transformer]]');
+	});
+
+	test('parseStreamingMarkdown hides incomplete YAML and streaming mode masks unclosed mermaid blocks', () => {
+		const partial = parseStreamingMarkdown('---\naction: merge_nodes\ntitle: 통합 노드\nquery: 진행 중');
+		expect(partial.frontmatterComplete).toBe(false);
+		expect(partial.frontmatter.action).toBe('merge_nodes');
+		expect(partial.frontmatter.title).toBe('통합 노드');
+		expect(partial.body).toBe('');
+
+		const complete = parseStreamingMarkdown(
+			'---\naction: merge_nodes\nsourceNodeIds: n1, n2\ntitle: 완료\nsummary: 요약\nquery: 질문\n---\n\n본문입니다.'
+		);
+		expect(complete.frontmatterComplete).toBe(true);
+		expect(complete.frontmatter.action).toBe('merge_nodes');
+		expect(complete.frontmatter.sourceNodeIds).toEqual(['n1', 'n2']);
+		expect(complete.body).toBe('본문입니다.');
+
+		const noFm = parseStreamingMarkdown('바로 본문');
+		expect(noFm.frontmatterComplete).toBe(true);
+		expect(noFm.body).toBe('바로 본문');
+
+		const { window: win } = new JSDOM('');
+		const el = win.document.createElement('div');
+		renderMarkdownIntoElement(el, '설명\n\n```mermaid\nflowchart TD\n  A -->', {
+			streaming: true
+		});
+		expect(el.querySelector('.nl-mermaid-streaming')).not.toBeNull();
+		expect(el.querySelector('.nl-mermaid-error')).toBeNull();
 	});
 });

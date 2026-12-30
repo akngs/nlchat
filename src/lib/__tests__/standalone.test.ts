@@ -1,9 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 import { JSDOM } from 'jsdom';
 import {
+	ALLOWED_EFFORTS,
 	ALLOWED_MODELS,
+	API_KEY_COOKIE_NAME,
+	DEFAULT_EFFORT,
 	DEFAULT_MODEL,
-	handleApiRequest
+	handleApiRequest,
+	SYSTEM_INSTRUCTIONS
 } from '../../../cloudflare/src/api';
 import {
 	computeNewNodePosition,
@@ -13,7 +17,8 @@ import {
 	makeId,
 	wouldCreateCycle
 } from '../dag/dag';
-import { extractInlineLinkAnchors } from '../html/anchors';
+import { buildAnchorFromInlineElement, extractInlineLinkAnchors } from '../html/anchors';
+import { renderMarkdownIntoElement } from '../markdown/render';
 import { parseFrontmatter } from '../markdown/frontmatter';
 import {
 	compileExtendedMarkdown,
@@ -196,57 +201,142 @@ function createStandaloneMockStore() {
 }
 
 describe('standalone worker API handler', () => {
-	test('GET /api/health reports standalone availability based on OPENAI_API_KEY', async () => {
+	test('GET /api/health reports cookie key status and masked hint', async () => {
 		const resMissing = await handleApiRequest(
-			new Request('https://nlchat.g15e.com/api/health'),
-			{}
+			new Request('https://nlchat.g15e.com/api/health')
 		);
 		expect(resMissing.status).toBe(200);
 		const bodyMissing = (await resMissing.json()) as Record<string, unknown>;
 		expect(bodyMissing.ok).toBe(true);
-		expect(bodyMissing.standalone).toBe(false);
+		expect(bodyMissing.standalone).toBe(true);
+		expect(bodyMissing.hasKey).toBe(false);
+		expect(bodyMissing.keyHint).toBeNull();
 		expect(bodyMissing.defaultModel).toBe(DEFAULT_MODEL);
 		expect(bodyMissing.models).toEqual([...ALLOWED_MODELS]);
+		expect(bodyMissing.defaultModel).toBe('gpt-6.3-astra');
+		expect(bodyMissing.models).toEqual(['gpt-6.3-astra', 'gpt-6.2-sol']);
+		expect(bodyMissing.defaultEffort).toBe(DEFAULT_EFFORT);
+		expect(bodyMissing.efforts).toEqual([...ALLOWED_EFFORTS]);
+		expect(bodyMissing.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
 
 		const resReady = await handleApiRequest(
-			new Request('https://nlchat.g15e.com/api/health'),
-			{ OPENAI_API_KEY: 'sk-test-secret' }
+			new Request('https://nlchat.g15e.com/api/health', {
+				headers: { Cookie: `${API_KEY_COOKIE_NAME}=sk-test-1234567890` }
+			})
 		);
 		expect(resReady.status).toBe(200);
 		const bodyReady = (await resReady.json()) as Record<string, unknown>;
 		expect(bodyReady.standalone).toBe(true);
+		expect(bodyReady.hasKey).toBe(true);
+		expect(bodyReady.keyHint).toBe('sk-…7890');
 	});
 
-	test('POST /api/chat validates key, message, and model', async () => {
+	test('POST/DELETE /api/key validates key and manages HttpOnly cookie', async () => {
+		const badShort = await handleApiRequest(
+			new Request('https://nlchat.g15e.com/api/key', {
+				method: 'POST',
+				body: JSON.stringify({ apiKey: 'sk-123' })
+			})
+		);
+		expect(badShort.status).toBe(400);
+
+		const badSpace = await handleApiRequest(
+			new Request('https://nlchat.g15e.com/api/key', {
+				method: 'POST',
+				body: JSON.stringify({ apiKey: 'sk-abc def 123456' })
+			})
+		);
+		expect(badSpace.status).toBe(400);
+
+		const okHttps = await handleApiRequest(
+			new Request('https://nlchat.g15e.com/api/key', {
+				method: 'POST',
+				body: JSON.stringify({ apiKey: 'sk-valid-key-9876' })
+			})
+		);
+		expect(okHttps.status).toBe(200);
+		const httpsCookie = okHttps.headers.get('set-cookie') || '';
+		expect(httpsCookie).toContain(`${API_KEY_COOKIE_NAME}=sk-valid-key-9876`);
+		expect(httpsCookie).toContain('HttpOnly');
+		expect(httpsCookie).toContain('SameSite=Lax');
+		expect(httpsCookie).toContain('Path=/');
+		expect(httpsCookie).toContain('Secure');
+		const okHttpsBody = (await okHttps.json()) as Record<string, unknown>;
+		expect(okHttpsBody.hasKey).toBe(true);
+		expect(okHttpsBody.keyHint).toBe('sk-…9876');
+
+		const okHttp = await handleApiRequest(
+			new Request('http://127.0.0.1:4173/api/key', {
+				method: 'POST',
+				body: JSON.stringify({ apiKey: 'sk-local-key-1234' })
+			})
+		);
+		expect(okHttp.status).toBe(200);
+		const httpCookie = okHttp.headers.get('set-cookie') || '';
+		expect(httpCookie).toContain('HttpOnly');
+		expect(httpCookie).not.toContain('Secure');
+
+		const del = await handleApiRequest(
+			new Request('https://nlchat.g15e.com/api/key', { method: 'DELETE' })
+		);
+		expect(del.status).toBe(200);
+		expect(del.headers.get('set-cookie') || '').toContain('Max-Age=0');
+		const delBody = (await del.json()) as Record<string, unknown>;
+		expect(delBody.hasKey).toBe(false);
+		expect(delBody.keyHint).toBeNull();
+	});
+
+	test('POST /api/chat validates cookie key, message, model, and effort', async () => {
 		const noKey = await handleApiRequest(
 			new Request('https://nlchat.g15e.com/api/chat', {
 				method: 'POST',
 				body: JSON.stringify({ message: 'hi' })
-			}),
-			{}
+			})
 		);
-		expect(noKey.status).toBe(503);
+		expect(noKey.status).toBe(401);
+		const noKeyBody = (await noKey.json()) as Record<string, unknown>;
+		expect(noKeyBody.code).toBe('MISSING_API_KEY');
+
+		const cookieHeader = { Cookie: `${API_KEY_COOKIE_NAME}=sk-test-1234567890` };
 
 		const emptyMsg = await handleApiRequest(
 			new Request('https://nlchat.g15e.com/api/chat', {
 				method: 'POST',
+				headers: cookieHeader,
 				body: JSON.stringify({ message: '   ' })
-			}),
-			{ OPENAI_API_KEY: 'sk-test' }
+			})
 		);
 		expect(emptyMsg.status).toBe(400);
 
 		const badModel = await handleApiRequest(
 			new Request('https://nlchat.g15e.com/api/chat', {
 				method: 'POST',
+				headers: cookieHeader,
 				body: JSON.stringify({ message: 'hi', model: 'not-a-model' })
-			}),
-			{ OPENAI_API_KEY: 'sk-test' }
+			})
 		);
 		expect(badModel.status).toBe(400);
+
+		const noneEffort = await handleApiRequest(
+			new Request('https://nlchat.g15e.com/api/chat', {
+				method: 'POST',
+				headers: cookieHeader,
+				body: JSON.stringify({ message: 'hi', effort: 'none' })
+			})
+		);
+		expect(noneEffort.status).toBe(400);
+
+		const badEffort = await handleApiRequest(
+			new Request('https://nlchat.g15e.com/api/chat', {
+				method: 'POST',
+				headers: cookieHeader,
+				body: JSON.stringify({ message: 'hi', effort: 'invalid' })
+			})
+		);
+		expect(badEffort.status).toBe(400);
 	});
 
-	test('POST /api/chat calls OpenAI Responses API and returns structured action', async () => {
+	test('POST /api/chat calls OpenAI Responses API with cookie key, model, and reasoning effort', async () => {
 		let capturedAuth = '';
 		let capturedBody: Record<string, unknown> = {};
 		const fakeFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
@@ -280,24 +370,66 @@ describe('standalone worker API handler', () => {
 		const res = await handleApiRequest(
 			new Request('https://nlchat.g15e.com/api/chat', {
 				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
+				headers: {
+					'Content-Type': 'application/json',
+					Cookie: `${API_KEY_COOKIE_NAME}=sk-super-secret`
+				},
 				body: JSON.stringify({
 					message: '1+1 설명해줘',
-					model: 'gpt-5.4-mini',
+					model: 'gpt-6.2-sol',
+					effort: 'xhigh',
 					selectedSources: []
 				})
 			}),
-			{ OPENAI_API_KEY: 'sk-super-secret' },
+			{},
 			fakeFetch
 		);
 
 		expect(res.status).toBe(200);
 		expect(capturedAuth).toBe('Bearer sk-super-secret');
-		expect(capturedBody.model).toBe('gpt-5.4-mini');
+		expect(capturedBody.model).toBe('gpt-6.2-sol');
+		expect(capturedBody.reasoning).toEqual({ effort: 'xhigh' });
 		const data = (await res.json()) as Record<string, unknown>;
 		expect(data.ok).toBe(true);
+		expect(data.model).toBe('gpt-6.2-sol');
+		expect(data.effort).toBe('xhigh');
 		expect(data.action).toBe('create_node');
 		expect(String(data.markdown)).toContain('1+1=2');
+	});
+
+	test('POST /api/chat defaults effort to medium when omitted', async () => {
+		let capturedBody: Record<string, unknown> = {};
+		const fakeFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+			capturedBody = JSON.parse(String(init?.body || '{}'));
+			return new Response(
+				JSON.stringify({
+					status: 'completed',
+					output_text: JSON.stringify({
+						action: 'create_node',
+						targetNodeId: null,
+						sourceNodeIds: null,
+						markdown: '---\ntitle: T\n---\n\nbody',
+						note: ''
+					})
+				}),
+				{ status: 200, headers: { 'Content-Type': 'application/json' } }
+			);
+		}) as unknown as typeof fetch;
+
+		const res = await handleApiRequest(
+			new Request('https://nlchat.g15e.com/api/chat', {
+				method: 'POST',
+				headers: { Cookie: `${API_KEY_COOKIE_NAME}=sk-test-1234567890` },
+				body: JSON.stringify({ message: 'hi' })
+			}),
+			{},
+			fakeFetch
+		);
+		expect(res.status).toBe(200);
+		expect(capturedBody.model).toBe('gpt-6.3-astra');
+		expect(capturedBody.reasoning).toEqual({ effort: 'medium' });
+		const data = (await res.json()) as Record<string, unknown>;
+		expect(data.effort).toBe('medium');
 	});
 
 	test('POST /api/chat redacts secret key on upstream error', async () => {
@@ -312,9 +444,10 @@ describe('standalone worker API handler', () => {
 		const res = await handleApiRequest(
 			new Request('https://nlchat.g15e.com/api/chat', {
 				method: 'POST',
+				headers: { Cookie: `${API_KEY_COOKIE_NAME}=sk-leak-me` },
 				body: JSON.stringify({ message: 'hi' })
 			}),
-			{ OPENAI_API_KEY: 'sk-leak-me' },
+			{},
 			fakeFetch
 		);
 
@@ -322,6 +455,62 @@ describe('standalone worker API handler', () => {
 		const text = await res.text();
 		expect(text).not.toContain('sk-leak-me');
 		expect(text).toContain('[REDACTED]');
+	});
+
+	test('POST /api/chat streams SSE start, delta, and done events when stream=true', async () => {
+		const encoder = new TextEncoder();
+		const upstreamStream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(
+					encoder.encode(
+						'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"---\\n"}\n\n'
+					)
+				);
+				controller.enqueue(
+					encoder.encode(
+						'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"title: Hi\\n---\\n\\n안녕"}\n\n'
+					)
+				);
+				controller.enqueue(
+					encoder.encode(
+						'event: response.completed\ndata: {"type":"response.completed"}\n\n'
+					)
+				);
+				controller.close();
+			}
+		});
+
+		const fakeFetch = (async () =>
+			new Response(upstreamStream, {
+				status: 200,
+				headers: { 'Content-Type': 'text/event-stream' }
+			})) as unknown as typeof fetch;
+
+		const res = await handleApiRequest(
+			new Request('https://nlchat.g15e.com/api/chat', {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					Cookie: `${API_KEY_COOKIE_NAME}=sk-stream-secret`
+				},
+				body: JSON.stringify({
+					message: 'hi',
+					model: 'gpt-6.3-astra',
+					effort: 'low',
+					stream: true
+				})
+			}),
+			{},
+			fakeFetch
+		);
+
+		expect(res.status).toBe(200);
+		expect(res.headers.get('content-type')).toContain('text/event-stream');
+		const raw = await res.text();
+		expect(raw).toContain('event: start');
+		expect(raw).toContain('event: delta');
+		expect(raw).toContain('안녕');
+		expect(raw).toContain('event: done');
 	});
 });
 
@@ -486,5 +675,20 @@ describe('applyStandaloneAction', () => {
 		expect(upd.actionUsed).toBe('update_node');
 		expect(mock.activeGraph.nodes[0].title).toBe('Updated');
 		expect(mock.activeGraph.nodes[0].markdown).toBe('new text');
+	});
+
+	test('SYSTEM_INSTRUCTIONS guides wiki links and buildAnchorFromInlineElement anchors clicked link', () => {
+		expect(SYSTEM_INSTRUCTIONS).toContain('[[');
+		expect(SYSTEM_INSTRUCTIONS).toContain('wiki link');
+
+		const { window: win } = new JSDOM('');
+		const el = win.document.createElement('div');
+		renderMarkdownIntoElement(el, 'Read about [[RAG]] and [[RAG|검색 증강]] here.');
+		const btns = el.querySelectorAll('button.nl-wikilink');
+		expect(btns).toHaveLength(2);
+		const anchor = buildAnchorFromInlineElement(btns[1], el, 'response');
+		expect(anchor.quote).toBe('검색 증강');
+		expect(anchor.startOffset).toBeGreaterThan(0);
+		expect(anchor.prefix).toContain('and ');
 	});
 });

@@ -17,7 +17,7 @@ export interface WebMcpToolDefinition {
 export const CHATGPT_SYSTEM_PROMPT = `이 페이지는 NLChat(비선형 DAG 대화 UI)이며 WebMCP 도구를 제공합니다.
 1. 질문마다 get_selected_context를 호출해 선택한 텍스트/요소/노드와 outgoingLinks를 확인하세요.
 2. 필요 시 get_graph_overview / get_node_detail로 추가 노드를 읽으세요.
-3. 답변은 create_node로 저장하고, markdown 필드에 YAML frontmatter(title, summary, query)와 확장 Markdown(Mermaid, MathJax, 인라인 SVG 지원)을 작성하세요.
+3. 답변은 create_node로 저장하고, markdown 필드에 YAML frontmatter(title, summary, query)와 확장 Markdown(Mermaid, MathJax, 인라인 SVG, [[위키 링크]] 지원)을 작성하세요.
 4. 여러 노드 병합 요청이면 merge_nodes를 호출하고, frontmatter의 query는 기존 질문을 통합한 자연스러운 질문으로 쓰며, 기존 outgoingLinks에 대응하는 구절을 data-link-to="자식ID"(복수면 쉼표 구분)로 감싸 앵커를 보존하세요.
 5. 채팅창에는 완료 여부와 1~2줄 요약만 남기세요.`;
 
@@ -131,7 +131,7 @@ export function createWebMcpTools(store: GraphStore): WebMcpToolDefinition[] {
 		{
 			name: 'create_node',
 			description:
-				'Create a DAG node linked from selected parent sources. Accepts extended Markdown with YAML frontmatter (title, summary, query). Supports Mermaid, MathJax, and embedded SVG.',
+				'Create a DAG node linked from selected parent sources. Accepts extended Markdown with YAML frontmatter (title, summary, query). Supports Mermaid, MathJax, embedded SVG, and [[wiki links]].',
 			inputSchema: {
 				type: 'object',
 				properties: {

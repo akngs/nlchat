@@ -217,6 +217,48 @@ button {
 	text-underline-offset: 2px;
 }
 
+.nl-html-content .nl-wikilink {
+	display: inline;
+	padding: 0;
+	margin: 0;
+	border: none;
+	background: transparent;
+	font: inherit;
+	line-height: inherit;
+	color: var(--accent);
+	text-align: left;
+	text-decoration: underline;
+	text-decoration-style: dashed;
+	text-decoration-color: var(--accent);
+	text-decoration-thickness: 1.5px;
+	text-underline-offset: 3px;
+	cursor: pointer;
+}
+
+.nl-html-content .nl-wikilink:hover {
+	color: var(--accent-hover);
+	text-decoration-style: solid;
+}
+
+.nl-html-content .nl-wikilink.nl-wikilink--resolved {
+	text-decoration-style: solid;
+}
+
+.nl-html-content .nl-wikilink.nl-wikilink--loading {
+	opacity: 0.65;
+	animation: nl-wiki-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes nl-wiki-pulse {
+	0%,
+	100% {
+		opacity: 0.55;
+	}
+	50% {
+		opacity: 0.95;
+	}
+}
+
 .nl-html-content hr {
 	border: none;
 	border-top: 1px solid var(--border-subtle);
@@ -343,6 +385,17 @@ button {
 	background: var(--danger-soft);
 	padding: 8px 10px;
 	border-radius: var(--radius-sm);
+}
+
+.nl-mermaid-streaming {
+	margin: 0.75rem 0;
+	padding: 14px 12px;
+	border-radius: var(--radius-sm);
+	border: 1px dashed var(--border-strong);
+	background: var(--bg-surface-muted);
+	color: var(--text-muted);
+	font-size: 12px;
+	text-align: center;
 }
 
 /* One-click / Shift+Click selectable elements — exterior outline only, never alters background or text contrast */

@@ -25,8 +25,7 @@ export default defineConfig({
 			}
 		},
 		env: {
-			ASSETS: bindings.assets(),
-			OPENAI_API_KEY: bindings.secret()
+			ASSETS: bindings.assets()
 		}
 	}
 });

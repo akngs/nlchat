@@ -4,8 +4,12 @@ import type { EffectiveSource } from '$lib/types/graph';
 
 export interface StandaloneHealth {
 	standalone: boolean;
+	hasKey: boolean;
+	keyHint: string | null;
 	defaultModel: string;
 	models: string[];
+	defaultEffort: string;
+	efforts: string[];
 }
 
 export interface ChatActionPayload {
@@ -19,11 +23,13 @@ export interface ChatActionPayload {
 export interface StandaloneChatResult extends ChatActionPayload {
 	ok: true;
 	model: string;
+	effort: string;
 }
 
 export interface StandaloneChatRequest {
 	message: string;
 	model: string;
+	effort: string;
 	selectedSources: Array<{
 		nodeId: string;
 		title: string;
@@ -71,13 +77,18 @@ function truncate(str: string | undefined, maxLen: number): string {
 export async function checkStandaloneHealth(basePath = ''): Promise<StandaloneHealth> {
 	const fallback: StandaloneHealth = {
 		standalone: false,
-		defaultModel: 'gpt-5.4-mini',
-		models: []
+		hasKey: false,
+		keyHint: null,
+		defaultModel: 'gpt-6.3-astra',
+		models: [],
+		defaultEffort: 'medium',
+		efforts: ['low', 'medium', 'high', 'xhigh', 'max']
 	};
 	try {
 		const res = await fetch(`${basePath}/api/health`, {
 			method: 'GET',
 			headers: { Accept: 'application/json' },
+			credentials: 'same-origin',
 			cache: 'no-store'
 		});
 		if (!res.ok) return fallback;
@@ -87,14 +98,69 @@ export async function checkStandaloneHealth(basePath = ''): Promise<StandaloneHe
 		if (!data?.ok || !data.standalone) return fallback;
 		return {
 			standalone: true,
+			hasKey: Boolean(data.hasKey),
+			keyHint: typeof data.keyHint === 'string' && data.keyHint ? data.keyHint : null,
 			defaultModel:
 				typeof data.defaultModel === 'string' && data.defaultModel
 					? data.defaultModel
-					: 'gpt-5.4-mini',
-			models: Array.isArray(data.models) ? data.models.filter((m): m is string => typeof m === 'string') : []
+					: 'gpt-6.3-astra',
+			models: Array.isArray(data.models)
+				? data.models.filter((m): m is string => typeof m === 'string')
+				: [],
+			defaultEffort:
+				typeof data.defaultEffort === 'string' && data.defaultEffort
+					? data.defaultEffort
+					: 'medium',
+			efforts:
+				Array.isArray(data.efforts) && data.efforts.length > 0
+					? data.efforts.filter((e): e is string => typeof e === 'string')
+					: ['low', 'medium', 'high', 'xhigh', 'max']
 		};
 	} catch {
 		return fallback;
+	}
+}
+
+export async function saveStandaloneApiKey(
+	apiKey: string,
+	basePath = ''
+): Promise<{ hasKey: boolean; keyHint: string | null }> {
+	const res = await fetch(`${basePath}/api/key`, {
+		method: 'POST',
+		headers: {
+			'Content-Type': 'application/json',
+			Accept: 'application/json'
+		},
+		credentials: 'same-origin',
+		body: JSON.stringify({ apiKey })
+	});
+	let data: Record<string, unknown> | null = null;
+	try {
+		data = (await res.json()) as Record<string, unknown>;
+	} catch {
+		// Fall through
+	}
+	if (!res.ok || !data?.ok) {
+		const errMsg =
+			typeof data?.error === 'string' && data.error.trim()
+				? data.error
+				: `API 키 저장 실패 (HTTP ${res.status})`;
+		throw new Error(errMsg);
+	}
+	return {
+		hasKey: Boolean(data.hasKey),
+		keyHint: typeof data.keyHint === 'string' && data.keyHint ? data.keyHint : null
+	};
+}
+
+export async function clearStandaloneApiKey(basePath = ''): Promise<void> {
+	const res = await fetch(`${basePath}/api/key`, {
+		method: 'DELETE',
+		headers: { Accept: 'application/json' },
+		credentials: 'same-origin'
+	});
+	if (!res.ok) {
+		throw new Error(`API 키 삭제 실패 (HTTP ${res.status})`);
 	}
 }
 
@@ -102,6 +168,7 @@ export function buildStandaloneChatRequest(
 	store: GraphStore,
 	message: string,
 	model: string,
+	effort: string,
 	snapshotSources: EffectiveSource[]
 ): StandaloneChatRequest {
 	const nodeMap = new Map(store.activeGraph.nodes.map((n) => [n.id, n]));
@@ -172,6 +239,7 @@ export function buildStandaloneChatRequest(
 	return {
 		message,
 		model,
+		effort,
 		selectedSources,
 		ancestorSummaries,
 		graphOverview
@@ -189,6 +257,7 @@ export async function sendStandaloneChat(
 			'Content-Type': 'application/json',
 			Accept: 'application/json'
 		},
+		credentials: 'same-origin',
 		body: JSON.stringify(payload),
 		signal
 	});
@@ -205,10 +274,123 @@ export async function sendStandaloneChat(
 			typeof data?.error === 'string' && data.error.trim()
 				? data.error
 				: `요청 실패 (HTTP ${res.status})`;
-		throw new Error(errMsg);
+		const err = new Error(errMsg) as Error & { code?: string };
+		if (typeof data?.code === 'string') {
+			err.code = data.code;
+		}
+		throw err;
 	}
 
 	return data as unknown as StandaloneChatResult;
+}
+
+export async function streamStandaloneChat(
+	payload: StandaloneChatRequest,
+	callbacks: {
+		onStart?: (meta: { model: string; effort: string }) => void;
+		onDelta: (delta: string) => void;
+	},
+	signal?: AbortSignal,
+	basePath = ''
+): Promise<void> {
+	const res = await fetch(`${basePath}/api/chat`, {
+		method: 'POST',
+		headers: {
+			'Content-Type': 'application/json',
+			Accept: 'text/event-stream'
+		},
+		credentials: 'same-origin',
+		body: JSON.stringify({ ...payload, stream: true }),
+		signal
+	});
+
+	if (!res.ok) {
+		let data: Record<string, unknown> | null = null;
+		try {
+			data = (await res.json()) as Record<string, unknown>;
+		} catch {
+			// Fall through
+		}
+		const errMsg =
+			typeof data?.error === 'string' && data.error.trim()
+				? data.error
+				: `요청 실패 (HTTP ${res.status})`;
+		const err = new Error(errMsg) as Error & { code?: string };
+		if (typeof data?.code === 'string') err.code = data.code;
+		throw err;
+	}
+
+	if (!res.body) {
+		throw new Error('스트리밍 응답 본문이 비어 있습니다.');
+	}
+
+	const reader = res.body.getReader();
+	const decoder = new TextDecoder();
+	let buffer = '';
+
+	const handleBlock = (block: string) => {
+		let eventName = 'message';
+		const dataLines: string[] = [];
+		for (const rawLine of block.split('\n')) {
+			const line = rawLine.trimEnd();
+			if (line.startsWith('event:')) {
+				eventName = line.slice(6).trim();
+			} else if (line.startsWith('data:')) {
+				dataLines.push(line.slice(5).trimStart());
+			}
+		}
+		if (dataLines.length === 0) return;
+		const rawData = dataLines.join('\n').trim();
+		if (!rawData) return;
+
+		let parsed: Record<string, unknown>;
+		try {
+			parsed = JSON.parse(rawData) as Record<string, unknown>;
+		} catch {
+			return;
+		}
+
+		if (eventName === 'start') {
+			callbacks.onStart?.({
+				model: typeof parsed.model === 'string' ? parsed.model : payload.model,
+				effort: typeof parsed.effort === 'string' ? parsed.effort : payload.effort
+			});
+			return;
+		}
+		if (eventName === 'delta' && typeof parsed.delta === 'string') {
+			callbacks.onDelta(parsed.delta);
+			return;
+		}
+		if (eventName === 'error') {
+			const msg =
+				typeof parsed.error === 'string' && parsed.error.trim()
+					? parsed.error
+					: '스트리밍 중 오류가 발생했습니다.';
+			throw new Error(msg);
+		}
+	};
+
+	try {
+		while (true) {
+			const { value, done } = await reader.read();
+			if (done) break;
+			buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+
+			let boundary = buffer.indexOf('\n\n');
+			while (boundary !== -1) {
+				const block = buffer.slice(0, boundary);
+				buffer = buffer.slice(boundary + 2);
+				handleBlock(block);
+				boundary = buffer.indexOf('\n\n');
+			}
+		}
+		buffer += decoder.decode();
+		if (buffer.trim()) {
+			handleBlock(buffer);
+		}
+	} finally {
+		reader.releaseLock();
+	}
 }
 
 export function applyStandaloneAction(
