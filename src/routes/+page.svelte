@@ -1,9 +1,11 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import ContextDock from '$lib/components/ContextDock.svelte';
 	import DagCanvas from '$lib/components/DagCanvas.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import WebMcpDrawer from '$lib/components/WebMcpDrawer.svelte';
 	import { captureSelectionInNode } from '$lib/html/anchors';
+	import { checkStandaloneHealth } from '$lib/standalone/client';
 	import { graphStore } from '$lib/state/graphStore.svelte';
 	import { registerWebMcpTools } from '$lib/webmcp/register';
 	import { createWebMcpTools } from '$lib/webmcp/tools';
@@ -11,6 +13,10 @@
 	import { onMount } from 'svelte';
 
 	const tools = createWebMcpTools(graphStore);
+
+	let standaloneAvailable = $state(false);
+	let standaloneModels = $state<string[]>([]);
+	let standaloneDefaultModel = $state('gpt-5.4-mini');
 
 	onMount(() => {
 		let cleanupWebMcp: (() => void) | null = null;
@@ -20,7 +26,10 @@
 			await graphStore.initFromStorage();
 			if (disposed) return;
 
-			const res = await registerWebMcpTools(tools);
+			const [res, health] = await Promise.all([
+				registerWebMcpTools(tools),
+				checkStandaloneHealth(base)
+			]);
 			if (disposed) {
 				res.cleanup();
 				return;
@@ -28,6 +37,10 @@
 			graphStore.webMcpStatus = res.status;
 			graphStore.registeredToolNames = res.registered;
 			cleanupWebMcp = res.cleanup;
+
+			standaloneAvailable = health.standalone;
+			standaloneModels = health.models;
+			standaloneDefaultModel = health.defaultModel;
 		})();
 
 		const handleSelectionChange = () => {
@@ -84,7 +97,12 @@
 
 <TopBar />
 <DagCanvas />
-<ContextDock />
+<ContextDock
+	standalone={standaloneAvailable}
+	models={standaloneModels}
+	defaultModel={standaloneDefaultModel}
+	basePath={base}
+/>
 
 {#if graphStore.drawerOpen}
 	<WebMcpDrawer {tools} />

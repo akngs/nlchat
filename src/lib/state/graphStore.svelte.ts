@@ -760,7 +760,16 @@ export class GraphStore {
 		const resolvedSources: EffectiveSource[] = [];
 		const nodeMap = new Map(this.activeGraph.nodes.map((n) => [n.id, n]));
 
-		if (input.sources && input.sources.length > 0) {
+		if (input.effectiveSources && input.effectiveSources.length > 0) {
+			for (const src of input.effectiveSources) {
+				if (!nodeMap.has(src.nodeId)) continue;
+				resolvedSources.push({
+					nodeId: src.nodeId,
+					wholeNode: src.wholeNode,
+					anchors: src.anchors.map((a) => ({ ...a }))
+				});
+			}
+		} else if (input.sources && input.sources.length > 0) {
 			const grouped = new Map<string, EffectiveSource>();
 			for (const src of input.sources) {
 				const parent = nodeMap.get(src.nodeId);
@@ -853,7 +862,11 @@ export class GraphStore {
 		this.activeGraph.edges = [...this.activeGraph.edges, ...newEdges];
 		this.activeGraph.updatedAt = now;
 
-		if (input.clearSelectionAfter !== false && (!input.sources || input.sources.length === 0)) {
+		const usedUiSelection =
+			(input.effectiveSources && input.effectiveSources.length > 0) ||
+			!input.sources ||
+			input.sources.length === 0;
+		if (input.clearSelectionAfter !== false && usedUiSelection) {
 			this.clearSelection();
 		}
 

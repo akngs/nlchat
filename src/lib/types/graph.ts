@@ -145,6 +145,7 @@ export interface CreateNodeInput {
 	markdown: string;
 	useSelectedContext?: boolean;
 	sources?: CreateNodeSourceInput[];
+	effectiveSources?: EffectiveSource[];
 	clearSelectionAfter?: boolean;
 	position?: NodePosition;
 }

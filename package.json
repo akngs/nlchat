@@ -8,7 +8,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-    "test": "svelte-kit sync && bun test"
+    "test": "svelte-kit sync && bun test",
+    "deploy:cf": "bun run build && (cd cloudflare && cf deploy)",
+    "cf:types": "cd cloudflare && cf workers types"
   },
   "dependencies": {
     "dompurify": "^3.2.6",
