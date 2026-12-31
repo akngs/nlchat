@@ -2,8 +2,10 @@
 	import { base } from '$app/paths';
 	import ContextDock from '$lib/components/ContextDock.svelte';
 	import DagCanvas from '$lib/components/DagCanvas.svelte';
+	import SearchBar from '$lib/components/SearchBar.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import WebMcpDrawer from '$lib/components/WebMcpDrawer.svelte';
+	import { findNeighborNodeId } from '$lib/dag/dag';
 	import { captureSelectionInNode } from '$lib/html/anchors';
 	import { graphStore } from '$lib/state/graphStore.svelte';
 	import { standaloneStore } from '$lib/state/standaloneStore.svelte';
@@ -13,6 +15,7 @@
 	import { onMount } from 'svelte';
 
 	const tools = createWebMcpTools(graphStore);
+	let searchOpen = $state(false);
 
 	onMount(() => {
 		let cleanupWebMcp: (() => void) | null = null;
@@ -56,20 +59,70 @@
 		};
 
 		const handleKeyDown = (e: KeyboardEvent) => {
-			const target = e.target as HTMLElement | null;
+			const target = e.target instanceof Element ? e.target : null;
+			const key = e.key.toLowerCase();
+			if ((e.metaKey || e.ctrlKey) && !e.altKey && key === 'f') {
+				if (!target?.closest('.search-input')) {
+					e.preventDefault();
+					searchOpen = true;
+				}
+				return;
+			}
 			if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+			if (searchOpen) {
+				if (e.key === 'Escape') searchOpen = false;
+				return;
+			}
 			if (e.key === 'Escape') {
+				standaloneStore.closeCanvasComposer();
 				graphStore.clearSelection();
 				window.getSelection()?.removeAllRanges();
 				return;
 			}
-			if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-				e.preventDefault();
-				window.dispatchEvent(new CustomEvent('nlchat:focus-composer'));
-				return;
+			if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+				const dirMap: Record<string, 'up' | 'down' | 'left' | 'right'> = {
+					ArrowUp: 'up',
+					ArrowDown: 'down',
+					ArrowLeft: 'left',
+					ArrowRight: 'right'
+				};
+				const dir = dirMap[e.key];
+				if (dir) {
+					e.preventDefault();
+					const currentId = graphStore.activeComposerNodeId;
+					let nextId: string | null = null;
+					if (!currentId) {
+						const latest = [...graphStore.activeGraph.nodes].sort((a, b) =>
+							b.updatedAt.localeCompare(a.updatedAt)
+						)[0];
+						nextId = latest?.id ?? null;
+					} else {
+						nextId = findNeighborNodeId(
+							graphStore.activeGraph.nodes,
+							graphStore.activeGraph.edges,
+							currentId,
+							dir
+						);
+					}
+					if (nextId) {
+						standaloneStore.closeCanvasComposer();
+						graphStore.selectWholeNode(nextId, false);
+						graphStore.focusNode(nextId, { fitReading: true, animate: true });
+					}
+					return;
+				}
+				if (e.key === 'Enter' && graphStore.activeComposerNodeId) {
+					e.preventDefault();
+					window.dispatchEvent(new CustomEvent('nlchat:focus-composer'));
+					return;
+				}
+				if (e.key === '/') {
+					e.preventDefault();
+					window.dispatchEvent(new CustomEvent('nlchat:focus-composer'));
+					return;
+				}
 			}
 			if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
-			const key = e.key.toLowerCase();
 			if (key === 'k') {
 				e.preventDefault();
 				window.dispatchEvent(new CustomEvent('nlchat:focus-composer'));
@@ -95,9 +148,10 @@
 	});
 </script>
 
-<TopBar />
+<TopBar onOpenSearch={() => (searchOpen = true)} />
 <DagCanvas />
 <ContextDock />
+<SearchBar open={searchOpen} onClose={() => (searchOpen = false)} />
 
 {#if graphStore.drawerOpen}
 	<WebMcpDrawer {tools} />

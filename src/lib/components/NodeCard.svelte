@@ -47,6 +47,9 @@
 	const isWholeSelected = $derived(graphStore.isNodeWholeSelected(node.id));
 	const hasStagedText = $derived(graphStore.hasNodeStagedText(node.id));
 	const isActive = $derived(isWholeSelected || hasStagedText);
+	const isLineageAncestor = $derived(
+		!isActive && graphStore.contextLineage.ancestorNodeIds.has(node.id)
+	);
 	const isFocused = $derived(graphStore.focusedNodeId === node.id);
 
 	const incomingEdges = $derived(
@@ -429,6 +432,7 @@
 		'node-card',
 		isWholeSelected && 'selected-whole',
 		hasStagedText && !isWholeSelected && 'selected-text',
+		isLineageAncestor && 'lineage-ancestor',
 		isEdgeHighlighted && 'edge-linked',
 		isFocused && 'focused',
 		dragging && 'dragging'
@@ -671,6 +675,18 @@
 		box-shadow:
 			0 0 0 3px rgba(59, 91, 219, 0.25),
 			var(--shadow-md);
+	}
+
+	.node-card.lineage-ancestor {
+		border-color: rgba(99, 102, 241, 0.48);
+		box-shadow:
+			0 0 0 2px rgba(99, 102, 241, 0.14),
+			var(--shadow-md);
+	}
+
+	.node-card.lineage-ancestor .node-id-badge {
+		background: #e0e7ff;
+		color: #4338ca;
 	}
 
 	.node-card.edge-linked {

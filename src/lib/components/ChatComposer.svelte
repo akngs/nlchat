@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getQuickActionsForSelection } from '$lib/standalone/quickActions';
 	import { graphStore } from '$lib/state/graphStore.svelte';
 	import { standaloneStore } from '$lib/state/standaloneStore.svelte';
 	import { onMount } from 'svelte';
@@ -36,6 +37,12 @@
 			...(graphStore.liveSelection ? [graphStore.liveSelection.nodeId] : [])
 		]).size
 	);
+	const quickActions = $derived.by(() => {
+		// Touch reactive selection fields explicitly
+		void graphStore.stagedItems;
+		void graphStore.liveSelection;
+		return getQuickActionsForSelection(graphStore.getEffectiveSources());
+	});
 	const placeholderText = $derived(
 		selectedNodeCount >= 2
 			? '선택한 항목으로 질문하거나 병합 요청…'
@@ -65,6 +72,9 @@
 			e.preventDefault();
 			void submitMessage();
 		} else if (e.key === 'Escape' && !standaloneStore.draft.trim()) {
+			if (standaloneStore.canvasComposerPos) {
+				standaloneStore.closeCanvasComposer();
+			}
 			textareaEl?.blur();
 		}
 	}
@@ -139,19 +149,17 @@
 			</div>
 
 			<div class="dock-top-actions">
-				{#if selectedNodeCount >= 2 && standaloneStore.hasKey && !standaloneStore.editingKey && !standaloneStore.isSending}
-					<button
-						type="button"
-						class="merge-btn"
-						onclick={() =>
-							void standaloneStore.submitPrompt(
-								graphStore,
-								'선택한 노드들의 핵심 내용을 자연스럽게 통합해서 하나로 합쳐줘'
-							)}
-						title="선택한 노드 통합"
-					>
-						병합
-					</button>
+				{#if standaloneStore.hasKey && !standaloneStore.editingKey && !standaloneStore.isSending}
+					{#each quickActions as qa (qa.id)}
+						<button
+							type="button"
+							class={qa.kind === 'merge' ? 'merge-btn' : 'quick-btn'}
+							onclick={() => void standaloneStore.submitPrompt(graphStore, qa.prompt)}
+							title={qa.prompt}
+						>
+							{qa.label}
+						</button>
+					{/each}
 				{/if}
 				<button
 					class="clear-btn"
@@ -456,6 +464,24 @@
 		align-items: center;
 		gap: 5px;
 		flex-shrink: 0;
+	}
+
+	.quick-btn {
+		border: 1px solid var(--border-subtle);
+		background: var(--bg-surface);
+		color: var(--text-secondary);
+		font-size: 11.5px;
+		font-weight: 500;
+		padding: 4px 8px;
+		border-radius: var(--radius-sm);
+		flex-shrink: 0;
+		white-space: nowrap;
+	}
+
+	.quick-btn:hover {
+		background: var(--accent-soft);
+		border-color: var(--accent-border);
+		color: var(--accent);
 	}
 
 	.merge-btn {

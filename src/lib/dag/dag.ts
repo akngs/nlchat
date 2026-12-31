@@ -178,6 +178,205 @@ export function getAncestorSummaries(
 	return summaries;
 }
 
+export function getContextLineage(
+	nodes: DagNode[],
+	edges: DagEdge[],
+	startNodeIds: string[],
+	maxDepth = 4
+): { ancestorNodeIds: Set<string>; edgeIds: Set<string> } {
+	const nodeSet = new Set(nodes.map((n) => n.id));
+	const startSet = new Set(startNodeIds.filter((id) => nodeSet.has(id)));
+	const ancestorNodeIds = new Set<string>();
+	const edgeIds = new Set<string>();
+	if (startSet.size === 0) {
+		return { ancestorNodeIds, edgeIds };
+	}
+
+	const incomingByTarget = new Map<string, DagEdge[]>();
+	for (const e of edges) {
+		if (!nodeSet.has(e.fromNodeId) || !nodeSet.has(e.toNodeId)) continue;
+		let list = incomingByTarget.get(e.toNodeId);
+		if (!list) {
+			list = [];
+			incomingByTarget.set(e.toNodeId, list);
+		}
+		list.push(e);
+	}
+
+	const depthByNode = new Map<string, number>();
+	const queue: Array<{ id: string; depth: number }> = [];
+	for (const id of startSet) {
+		depthByNode.set(id, 0);
+		queue.push({ id, depth: 0 });
+	}
+
+	while (queue.length > 0) {
+		const { id, depth } = queue.shift()!;
+		if (depth >= maxDepth) continue;
+		for (const edge of incomingByTarget.get(id) ?? []) {
+			edgeIds.add(edge.id);
+			const parentId = edge.fromNodeId;
+			if (!startSet.has(parentId)) {
+				ancestorNodeIds.add(parentId);
+			}
+			if (!depthByNode.has(parentId)) {
+				depthByNode.set(parentId, depth + 1);
+				queue.push({ id: parentId, depth: depth + 1 });
+			}
+		}
+	}
+
+	return { ancestorNodeIds, edgeIds };
+}
+
+export function findNeighborNodeId(
+	nodes: DagNode[],
+	edges: DagEdge[],
+	currentId: string,
+	direction: 'up' | 'down' | 'left' | 'right'
+): string | null {
+	const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+	const current = nodeMap.get(currentId);
+	if (!current) return null;
+
+	const pickClosestX = (ids: string[]): string | null => {
+		const candidates = ids
+			.map((id) => nodeMap.get(id))
+			.filter((n): n is DagNode => Boolean(n && n.id !== currentId));
+		if (candidates.length === 0) return null;
+		candidates.sort((a, b) => {
+			const dx = Math.abs(a.position.x - current.position.x) - Math.abs(b.position.x - current.position.x);
+			if (dx !== 0) return dx;
+			return a.id.localeCompare(b.id);
+		});
+		return candidates[0].id;
+	};
+
+	if (direction === 'up') {
+		return pickClosestX(getParentIds(edges, currentId));
+	}
+	if (direction === 'down') {
+		return pickClosestX(getChildIds(edges, currentId));
+	}
+
+	// left / right: siblings sharing any parent, or all roots if root, else nearby same-band nodes
+	const parentIds = getParentIds(edges, currentId);
+	let pool: DagNode[];
+	if (parentIds.length === 0) {
+		pool = nodes.filter((n) => getParentIds(edges, n.id).length === 0);
+	} else {
+		const siblingSet = new Set<string>([currentId]);
+		for (const pid of parentIds) {
+			for (const cid of getChildIds(edges, pid)) {
+				siblingSet.add(cid);
+			}
+		}
+		pool = [...siblingSet].map((id) => nodeMap.get(id)).filter((n): n is DagNode => Boolean(n));
+	}
+
+	if (pool.length <= 1) {
+		pool = nodes.filter((n) => Math.abs(n.position.y - current.position.y) <= 220);
+	}
+	if (pool.length <= 1) return null;
+
+	pool.sort((a, b) => {
+		if (a.position.x !== b.position.x) return a.position.x - b.position.x;
+		if (a.position.y !== b.position.y) return a.position.y - b.position.y;
+		return a.id.localeCompare(b.id);
+	});
+
+	const idx = pool.findIndex((n) => n.id === currentId);
+	if (idx === -1) return null;
+	if (direction === 'left') {
+		return idx > 0 ? pool[idx - 1].id : null;
+	}
+	return idx < pool.length - 1 ? pool[idx + 1].id : null;
+}
+
+export interface SearchResultItem {
+	nodeId: string;
+	title: string;
+	snippet: string;
+}
+
+function makeSnippet(text: string, queryLower: string, maxLen = 92): string {
+	const clean = text.replace(/\s+/g, ' ').trim();
+	if (!clean) return '';
+	const idx = clean.toLowerCase().indexOf(queryLower);
+	if (idx === -1) {
+		return clean.length <= maxLen ? clean : clean.slice(0, maxLen) + '…';
+	}
+	const start = Math.max(0, idx - 26);
+	const end = Math.min(clean.length, start + maxLen);
+	const prefix = start > 0 ? '…' : '';
+	const suffix = end < clean.length ? '…' : '';
+	return `${prefix}${clean.slice(start, end)}${suffix}`;
+}
+
+export function searchGraphNodes(
+	nodes: DagNode[],
+	query: string,
+	limit = 20
+): SearchResultItem[] {
+	const q = query.trim().toLowerCase();
+	if (!q) {
+		return [...nodes]
+			.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+			.slice(0, limit)
+			.map((n) => ({
+				nodeId: n.id,
+				title: n.title,
+				snippet: (n.summary || n.responseText || n.userPrompt).replace(/\s+/g, ' ').trim().slice(0, 92)
+			}));
+	}
+
+	const scored: Array<{ item: SearchResultItem; score: number; updatedAt: string }> = [];
+	for (const n of nodes) {
+		const idLower = n.id.toLowerCase();
+		const titleLower = n.title.toLowerCase();
+		const wikiLower = (n.wikiTarget ?? '').toLowerCase();
+		const promptLower = n.userPrompt.toLowerCase();
+		const summaryLower = (n.summary ?? '').toLowerCase();
+		const bodyLower = n.responseText.toLowerCase();
+
+		let score = 0;
+		let snippet = '';
+		if (idLower === q) {
+			score = 100;
+			snippet = n.summary || n.responseText.slice(0, 92);
+		} else if (titleLower.includes(q) || wikiLower.includes(q)) {
+			score = titleLower.startsWith(q) ? 90 : 80;
+			snippet = n.summary || makeSnippet(n.responseText || n.userPrompt, q);
+		} else if (promptLower.includes(q)) {
+			score = 60;
+			snippet = makeSnippet(n.userPrompt, q);
+		} else if (summaryLower.includes(q)) {
+			score = 50;
+			snippet = makeSnippet(n.summary || '', q);
+		} else if (bodyLower.includes(q)) {
+			score = 30;
+			snippet = makeSnippet(n.responseText, q);
+		} else if (idLower.includes(q)) {
+			score = 40;
+			snippet = n.summary || n.responseText.slice(0, 92);
+		}
+
+		if (score > 0) {
+			scored.push({
+				item: { nodeId: n.id, title: n.title, snippet },
+				score,
+				updatedAt: n.updatedAt
+			});
+		}
+	}
+
+	scored.sort((a, b) => {
+		if (b.score !== a.score) return b.score - a.score;
+		return b.updatedAt.localeCompare(a.updatedAt);
+	});
+	return scored.slice(0, limit).map((s) => s.item);
+}
+
 function getSize(node: DagNode, nodeSizes?: Record<string, NodeSize>): NodeSize {
 	const measured = nodeSizes?.[node.id];
 	return {

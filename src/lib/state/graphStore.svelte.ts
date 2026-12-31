@@ -6,6 +6,7 @@ import {
 	DEFAULT_NODE_HEIGHT,
 	DEFAULT_NODE_WIDTH,
 	findIntermediateCycleNodes,
+	getContextLineage,
 	makeId,
 	wouldCreateCycle
 } from '$lib/dag/dag';
@@ -27,6 +28,7 @@ import type {
 	GraphMeta,
 	LiveTextSelection,
 	MergeNodesInput,
+	NodePosition,
 	NodeSize,
 	SaveStatus,
 	StagedSelectionItem,
@@ -510,6 +512,20 @@ export class GraphStore {
 			}
 		}
 		return null;
+	}
+
+	get contextLineage(): { ancestorNodeIds: Set<string>; edgeIds: Set<string> } {
+		const startIds: string[] = [];
+		for (const item of this.stagedItems) {
+			startIds.push(item.nodeId);
+		}
+		if (this.liveSelection) {
+			startIds.push(this.liveSelection.nodeId);
+		}
+		if (startIds.length === 0) {
+			return { ancestorNodeIds: new Set(), edgeIds: new Set() };
+		}
+		return getContextLineage(this.activeGraph.nodes, this.activeGraph.edges, startIds, 4);
 	}
 
 	selectWholeNode(nodeId: string, multi: boolean): void {
@@ -1331,6 +1347,7 @@ export class GraphStore {
 		effectiveSources?: EffectiveSource[];
 		wikiTarget?: string;
 		selectAfter?: boolean;
+		position?: NodePosition;
 	}): { ok: boolean; node?: DagNode; edges?: DagEdge[]; error?: string } {
 		const nodeMap = new Map(this.activeGraph.nodes.map((n) => [n.id, n]));
 		const resolvedSources: EffectiveSource[] = [];
@@ -1354,12 +1371,14 @@ export class GraphStore {
 		this.activeGraph.nextNodeSeq = seq + 1;
 
 		const parentIds = resolvedSources.map((s) => s.nodeId);
-		const position = computeNewNodePosition(
-			this.activeGraph.nodes,
-			this.activeGraph.edges,
-			parentIds,
-			this.nodeSizes
-		);
+		const position =
+			input.position ??
+			computeNewNodePosition(
+				this.activeGraph.nodes,
+				this.activeGraph.edges,
+				parentIds,
+				this.nodeSizes
+			);
 		const now = new Date().toISOString();
 		const newNode: DagNode = {
 			id: newId,

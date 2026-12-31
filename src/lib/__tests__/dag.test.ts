@@ -4,9 +4,12 @@ import {
 	computeNewNodePosition,
 	DEFAULT_NODE_WIDTH,
 	findIntermediateCycleNodes,
+	findNeighborNodeId,
 	getAncestorSummaries,
 	getChildIds,
+	getContextLineage,
 	getParentIds,
+	searchGraphNodes,
 	wouldCreateCycle
 } from '../dag/dag';
 import type { DagEdge, DagNode } from '../types/graph';
@@ -121,5 +124,65 @@ describe('DAG helpers', () => {
 		];
 		expect(findIntermediateCycleNodes(diamondEdges, ['n2', 'n3'])).toEqual([]);
 		expect(findIntermediateCycleNodes(diamondEdges, ['n1', 'n4']).sort()).toEqual(['n2', 'n3']);
+	});
+
+	test('getContextLineage returns ancestor nodes and upward edges across diamond merges', () => {
+		const nodes = [makeNode('n1'), makeNode('n2'), makeNode('n3'), makeNode('n4'), makeNode('n5')];
+		const edges = [
+			makeEdge('e1', 'n1', 'n2'),
+			makeEdge('e2', 'n1', 'n3'),
+			makeEdge('e3', 'n2', 'n4'),
+			makeEdge('e4', 'n3', 'n4'),
+			makeEdge('e5', 'n4', 'n5')
+		];
+		const lineage = getContextLineage(nodes, edges, ['n4'], 4);
+		expect([...lineage.ancestorNodeIds].sort()).toEqual(['n1', 'n2', 'n3']);
+		expect([...lineage.edgeIds].sort()).toEqual(['e1', 'e2', 'e3', 'e4']);
+		expect(lineage.ancestorNodeIds.has('n4')).toBe(false);
+		expect(lineage.ancestorNodeIds.has('n5')).toBe(false);
+	});
+
+	test('findNeighborNodeId navigates parents, children, siblings, and roots', () => {
+		const nodes = [
+			makeNode('r1', 0, 0),
+			makeNode('r2', 800, 0),
+			makeNode('c1', 0, 400),
+			makeNode('c2', 700, 400),
+			makeNode('g1', 680, 800)
+		];
+		const edges = [
+			makeEdge('e1', 'r1', 'c1'),
+			makeEdge('e2', 'r1', 'c2'),
+			makeEdge('e3', 'c2', 'g1')
+		];
+		expect(findNeighborNodeId(nodes, edges, 'r1', 'right')).toBe('r2');
+		expect(findNeighborNodeId(nodes, edges, 'r2', 'left')).toBe('r1');
+		expect(findNeighborNodeId(nodes, edges, 'r1', 'down')).toBe('c1');
+		expect(findNeighborNodeId(nodes, edges, 'c1', 'right')).toBe('c2');
+		expect(findNeighborNodeId(nodes, edges, 'c2', 'left')).toBe('c1');
+		expect(findNeighborNodeId(nodes, edges, 'c2', 'up')).toBe('r1');
+		expect(findNeighborNodeId(nodes, edges, 'c2', 'down')).toBe('g1');
+		expect(findNeighborNodeId(nodes, edges, 'g1', 'up')).toBe('c2');
+	});
+
+	test('searchGraphNodes ranks title matches above body matches and creates snippets', () => {
+		const nodes = [
+			{
+				...makeNode('n1', 0, 0, '일반 노트'),
+				responseText: '여기서 Transformer 구조를 잠깐 언급합니다.',
+				updatedAt: '2026-01-01T00:00:00.000Z'
+			},
+			{
+				...makeNode('n2', 0, 0, 'Transformer 아키텍처'),
+				responseText: '어텐션 기반 모델',
+				updatedAt: '2026-01-02T00:00:00.000Z'
+			}
+		];
+		const emptyRes = searchGraphNodes(nodes, '');
+		expect(emptyRes.map((r) => r.nodeId)).toEqual(['n2', 'n1']);
+
+		const qRes = searchGraphNodes(nodes, 'transformer');
+		expect(qRes.map((r) => r.nodeId)).toEqual(['n2', 'n1']);
+		expect(qRes[1].snippet).toContain('Transformer');
 	});
 });

@@ -26,6 +26,7 @@ import {
 	stripInlineLinkMarkupFromMarkdown
 } from '../markdown/render';
 import { applyStandaloneAction } from '../standalone/client';
+import { getQuickActionsForSelection } from '../standalone/quickActions';
 import type { GraphStore } from '../state/graphStore.svelte';
 import type {
 	CreateNodeInput,
@@ -690,5 +691,62 @@ describe('applyStandaloneAction', () => {
 		expect(anchor.quote).toBe('검색 증강');
 		expect(anchor.startOffset).toBeGreaterThan(0);
 		expect(anchor.prefix).toContain('and ');
+	});
+
+	test('getQuickActionsForSelection tailors actions by selection count and element type', () => {
+		expect(getQuickActionsForSelection([])).toEqual([]);
+
+		expect(
+			getQuickActionsForSelection([{ nodeId: 'n1', wholeNode: true, anchors: [] }]).map(
+				(a) => a.label
+			)
+		).toEqual(['더 깊게', '예시', '요약']);
+
+		expect(
+			getQuickActionsForSelection([
+				{
+					nodeId: 'n1',
+					wholeNode: false,
+					anchors: [{ id: 'a1', quote: '$x^2$', section: 'response', elementTag: 'math' }]
+				}
+			]).map((a) => a.label)
+		).toEqual(['직관적 해석', '유도 과정', '예시']);
+
+		expect(
+			getQuickActionsForSelection([
+				{
+					nodeId: 'n1',
+					wholeNode: false,
+					anchors: [{ id: 'a2', quote: '[Mermaid]', section: 'response', elementTag: 'mermaid' }]
+				}
+			]).map((a) => a.label)
+		).toEqual(['단계별 설명', '세부 확장', '한계/주의점']);
+
+		expect(
+			getQuickActionsForSelection([
+				{
+					nodeId: 'n1',
+					wholeNode: false,
+					anchors: [{ id: 'a3', quote: 'const x = 1', section: 'response', elementTag: 'pre' }]
+				}
+			]).map((a) => a.label)
+		).toEqual(['코드 설명', '개선/예외']);
+
+		expect(
+			getQuickActionsForSelection([
+				{
+					nodeId: 'n1',
+					wholeNode: false,
+					anchors: [{ id: 'a4', quote: '문장', section: 'response', elementTag: 'p' }]
+				}
+			]).map((a) => a.label)
+		).toEqual(['자세히', '예시', '반론/한계']);
+
+		const multi = getQuickActionsForSelection([
+			{ nodeId: 'n1', wholeNode: true, anchors: [] },
+			{ nodeId: 'n2', wholeNode: true, anchors: [] }
+		]);
+		expect(multi.map((a) => a.label)).toEqual(['병합', '비교']);
+		expect(multi[0].kind).toBe('merge');
 	});
 });

@@ -34,6 +34,7 @@
 		y1: number;
 		hasAnchorDot: boolean;
 		isActive: boolean;
+		isLineage: boolean;
 		isQuoted: boolean;
 	}
 
@@ -132,6 +133,7 @@
 		const nodeMap = new Map(graphStore.activeGraph.nodes.map((n) => [n.id, n]));
 		const hoveredEdgeId = graphStore.hoveredEdgeId;
 		const hoveredAnchorId = graphStore.hoveredAnchorId;
+		const lineageEdges = graphStore.contextLineage.edgeIds;
 		const items: ComputedCurve[] = [];
 
 		for (const edge of graphStore.activeGraph.edges) {
@@ -183,6 +185,7 @@
 							y1: p1.y,
 							hasAnchorDot: true,
 							isActive,
+							isLineage: lineageEdges.has(edge.id),
 							isQuoted: true
 						});
 					} else {
@@ -199,6 +202,7 @@
 							y1: p1.y,
 							hasAnchorDot: false,
 							isActive,
+							isLineage: lineageEdges.has(edge.id),
 							isQuoted: true
 						});
 					}
@@ -217,6 +221,7 @@
 					y1: p1.y,
 					hasAnchorDot: false,
 					isActive: hoveredEdgeId === edge.id,
+					isLineage: lineageEdges.has(edge.id),
 					isQuoted: false
 				});
 			}
@@ -253,6 +258,18 @@
 			<path d="M 1 1.5 L 8.5 5 L 1 8.5 L 2.8 5 Z" fill="#d97706" />
 		</marker>
 		<marker
+			id="nl-arrow-lineage"
+			viewBox="0 0 10 10"
+			markerWidth="10"
+			markerHeight="10"
+			markerUnits="userSpaceOnUse"
+			refX="6.5"
+			refY="5"
+			orient="auto"
+		>
+			<path d="M 1 1.5 L 8.5 5 L 1 8.5 L 2.8 5 Z" fill="#6366f1" />
+		</marker>
+		<marker
 			id="nl-arrow-active"
 			viewBox="0 0 10 10"
 			markerWidth="11"
@@ -268,7 +285,12 @@
 
 	{#each computedCurves as item (item.key)}
 		<g
-			class={['edge-group', item.isQuoted && 'edge-quoted', item.isActive && 'edge-active']}
+			class={[
+				'edge-group',
+				item.isQuoted && 'edge-quoted',
+				item.isLineage && 'edge-lineage',
+				item.isActive && 'edge-active'
+			]}
 			role="button"
 			tabindex="0"
 			aria-label="{item.fromNodeId}에서 {item.toNodeId}로 연결"
@@ -290,9 +312,11 @@
 				class="edge-path"
 				marker-end={item.isActive
 					? 'url(#nl-arrow-active)'
-					: item.isQuoted
-						? 'url(#nl-arrow-quoted)'
-						: 'url(#nl-arrow-default)'}
+					: item.isLineage
+						? 'url(#nl-arrow-lineage)'
+						: item.isQuoted
+							? 'url(#nl-arrow-quoted)'
+							: 'url(#nl-arrow-default)'}
 			/>
 		</g>
 	{/each}
@@ -356,6 +380,11 @@
 
 	.edge-group.edge-quoted .edge-path {
 		stroke: rgba(217, 119, 6, 0.78);
+	}
+
+	.edge-group.edge-lineage .edge-path {
+		stroke: rgba(99, 102, 241, 0.72);
+		stroke-width: 2.2;
 	}
 
 	.edge-group.edge-active .edge-path {

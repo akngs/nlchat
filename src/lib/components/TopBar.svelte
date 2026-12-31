@@ -2,6 +2,12 @@
 	import { graphStore } from '$lib/state/graphStore.svelte';
 	import { exportGraphJson, parseImportedGraph } from '$lib/storage/opfs';
 
+	interface Props {
+		onOpenSearch?: () => void;
+	}
+
+	let { onOpenSearch }: Props = $props();
+
 	let menuOpen = $state(false);
 	let editingName = $state(false);
 	let draftName = $state('');
@@ -158,6 +164,19 @@
 </div>
 
 <div class={['corner-pill', 'corner-right', graphStore.drawerOpen && 'drawer-open']}>
+	{#if onOpenSearch}
+		<button
+			class="icon-tool-btn"
+			onclick={onOpenSearch}
+			title="검색 (⌘F)"
+			aria-label="검색"
+		>
+			<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+				<circle cx="11" cy="11" r="8" />
+				<path d="m21 21-4.3-4.3" />
+			</svg>
+		</button>
+	{/if}
 	<button
 		class="icon-tool-btn"
 		onclick={() => graphStore.undo()}

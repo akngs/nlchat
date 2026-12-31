@@ -7,7 +7,7 @@ import {
 	streamStandaloneChat
 } from '$lib/standalone/client';
 import type { GraphStore } from '$lib/state/graphStore.svelte';
-import type { EffectiveSource, TextAnchor } from '$lib/types/graph';
+import type { EffectiveSource, NodePosition, TextAnchor } from '$lib/types/graph';
 
 const MODEL_STORAGE_KEY = 'nlchat:model';
 const EFFORT_STORAGE_KEY = 'nlchat:effort';
@@ -28,9 +28,18 @@ export class StandaloneStore {
 	selectedEffort = $state('medium');
 	draft = $state('');
 	isSending = $state(false);
+	canvasComposerPos = $state<NodePosition | null>(null);
 
 	private basePath = '';
 	private nodeControllers = new Map<string, AbortController>();
+
+	openCanvasComposerAt(pos: NodePosition): void {
+		this.canvasComposerPos = { x: Math.round(pos.x), y: Math.round(pos.y) };
+	}
+
+	closeCanvasComposer(): void {
+		this.canvasComposerPos = null;
+	}
 
 	async init(basePath = ''): Promise<void> {
 		this.basePath = basePath;
@@ -139,6 +148,7 @@ export class StandaloneStore {
 			wikiTarget?: string;
 			allowGraphActions: boolean;
 			restoreDraftOnError?: string;
+			position?: NodePosition;
 		}
 	): Promise<{ ok: boolean; nodeId?: string }> {
 		const created = store.createStreamingNode({
@@ -146,7 +156,8 @@ export class StandaloneStore {
 			userPrompt: opts.displayQuery,
 			effectiveSources: opts.snapshotSources.length > 0 ? opts.snapshotSources : undefined,
 			wikiTarget: opts.wikiTarget,
-			selectAfter: true
+			selectAfter: true,
+			position: opts.position
 		});
 		if (!created.ok || !created.node) {
 			store.showToast(created.error ?? '노드를 만들지 못했습니다.', 'error');
@@ -310,12 +321,19 @@ export class StandaloneStore {
 		}
 	}
 
-	async submitPrompt(store: GraphStore, rawMessage: string): Promise<boolean> {
+	async submitPrompt(
+		store: GraphStore,
+		rawMessage: string,
+		position?: NodePosition
+	): Promise<boolean> {
 		if (this.isSending) return false;
 		const message = rawMessage.trim();
 		if (!message) return false;
 
 		const snapshotSources = store.getEffectiveSources();
+		const targetPos =
+			snapshotSources.length === 0 ? (position ?? this.canvasComposerPos ?? undefined) : undefined;
+		this.canvasComposerPos = null;
 		const shortTitle = message.length > 38 ? message.slice(0, 38) + '…' : message;
 		this.draft = '';
 		this.isSending = true;
@@ -326,7 +344,8 @@ export class StandaloneStore {
 				displayQuery: message,
 				snapshotSources,
 				allowGraphActions: true,
-				restoreDraftOnError: message
+				restoreDraftOnError: message,
+				position: targetPos
 			});
 			return res.ok;
 		} finally {

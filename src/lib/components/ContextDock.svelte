@@ -8,7 +8,7 @@
 </script>
 
 {#if standaloneStore.available}
-	{#if !graphStore.activeComposerNodeId}
+	{#if !graphStore.activeComposerNodeId && !standaloneStore.canvasComposerPos}
 		<ChatComposer placement="floating" showChips={false} />
 	{/if}
 {:else if hasAnything}

@@ -67,9 +67,35 @@
 		if (panStart.moved) {
 			graphStore.setViewport(graphStore.activeGraph.viewport, true);
 		} else {
+			standaloneStore.closeCanvasComposer();
 			graphStore.clearSelection();
 			window.getSelection()?.removeAllRanges();
 		}
+	}
+
+	function handleCanvasDblClick(e: MouseEvent) {
+		if (!standaloneStore.available) return;
+		if (
+			(e.target as HTMLElement | null)?.closest(
+				'.node-card, .node-composer-anchor, button, .selection-popover, input, textarea'
+			)
+		) {
+			return;
+		}
+		const rect = stageEl?.getBoundingClientRect();
+		if (!rect) return;
+		const vp = graphStore.activeGraph.viewport;
+		const worldX = (e.clientX - rect.left - vp.x) / vp.zoom;
+		const worldY = (e.clientY - rect.top - vp.y) / vp.zoom;
+		graphStore.clearSelection();
+		window.getSelection()?.removeAllRanges();
+		standaloneStore.openCanvasComposerAt({
+			x: Math.round(worldX - DEFAULT_NODE_WIDTH / 2),
+			y: Math.round(worldY - 24)
+		});
+		requestAnimationFrame(() => {
+			window.dispatchEvent(new CustomEvent('nlchat:focus-composer'));
+		});
 	}
 
 	function handleWheel(e: WheelEvent) {
@@ -140,6 +166,12 @@
 		const height = size?.height ?? (node.collapsed ? 78 : DEFAULT_NODE_HEIGHT);
 		return `left: ${node.position.x}px; top: ${node.position.y + height + 12}px; width: ${width}px;`;
 	});
+
+	const canvasComposerStyle = $derived.by(() => {
+		const pos = standaloneStore.canvasComposerPos;
+		if (!pos) return '';
+		return `left: ${pos.x}px; top: ${pos.y}px; width: ${DEFAULT_NODE_WIDTH}px;`;
+	});
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -151,6 +183,7 @@
 	onpointermove={handlePointerMove}
 	onpointerup={handlePointerUp}
 	onpointercancel={handlePointerUp}
+	ondblclick={handleCanvasDblClick}
 	onwheel={handleWheel}
 >
 	<div class="world" style={worldStyle}>
@@ -165,6 +198,14 @@
 				onpointerdown={(e) => e.stopPropagation()}
 			>
 				<ChatComposer placement="attached" />
+			</div>
+		{:else if standaloneStore.available && standaloneStore.canvasComposerPos}
+			<div
+				class="node-composer-anchor"
+				style={canvasComposerStyle}
+				onpointerdown={(e) => e.stopPropagation()}
+			>
+				<ChatComposer placement="attached" showChips={false} />
 			</div>
 		{/if}
 	</div>
